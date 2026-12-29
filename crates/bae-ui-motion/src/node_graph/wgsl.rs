@@ -35,6 +35,14 @@ fn input(key: String, ty: PortType) -> Input {
     }
 }
 impl Draft {
+    pub(super) fn preview_edit(&self, graph: &Graph) -> Option<(usize, Op)> {
+        let i = graph
+            .nodes
+            .iter()
+            .position(|n| n.id == self.id && n.operation.kind == "wgsl")?;
+        self.changed(&graph.nodes[i]).then(|| (i, self.operation()))
+    }
+
     fn new(node: &Node) -> Self {
         let Some(Op::Wgsl {
             input: filter,

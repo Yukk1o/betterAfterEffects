@@ -476,6 +476,9 @@ impl GraphPanel {
             self.selected = vec![i];
             if self.graph.nodes[i].operation.kind == "wgsl" {
                 self.inspector = true;
+                if self.graph.plan.is_none() {
+                    self.monitor.follow_new_node();
+                }
             }
             self.view = place
                 .filter(|p| p.visible.contains_rect(Rect::from_min_size(position, size)))

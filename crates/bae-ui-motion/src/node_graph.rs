@@ -17,12 +17,35 @@ use std::collections::{HashSet, VecDeque};
 mod canvas;
 mod chrome;
 mod gradient;
+mod monitor;
 mod paint;
 mod palette;
 mod selection;
 mod wgsl;
 
 const ZH: &[(&str, &str)] = &[
+    ("Preview and node settings", "预览与节点设置"),
+    ("Graph preview", "预览"),
+    ("Prism Dial", "棱镜旋钮"),
+    ("Pulse Rings", "脉冲光环"),
+    ("Final output", "最终输出"),
+    ("Follow selection", "跟随选择"),
+    ("Right-click to preview this output", "右键预览此输出"),
+    ("Right-click to return to final output", "右键返回最终输出"),
+    ("Preview resolution", "预览分辨率"),
+    ("Full", "完整"),
+    ("Sample input", "示例输入"),
+    ("Play preview", "播放预览"),
+    ("Pause preview", "暂停预览"),
+    ("Scrub time", "拖动查看时间"),
+    ("Drag to resize the preview", "拖动调整预览大小"),
+    ("Compiling preview…", "正在编译预览…"),
+    ("GPU preview unavailable", "GPU 预览不可用"),
+    ("Last valid frame", "显示上一帧有效画面"),
+    (
+        "Check the selected output and its inputs",
+        "请检查所选输出及其输入连线",
+    ),
     ("WGSL Filter", "WGSL 滤镜"),
     ("Parameters", "参数"),
     ("Control settings", "控件设置"),
@@ -253,6 +276,7 @@ struct GraphPanel {
     editing_gradient: bool,
     error: Option<GraphError>,
     inspector: bool,
+    monitor: monitor::Monitor,
     preview: gradient::Preview,
     draft: gradient::Draft,
     folded: HashSet<String>,
@@ -276,7 +300,7 @@ fn has_gradient(graph: &Graph) -> bool {
 }
 
 fn node_size(kind: &str, rows: usize, expanded: bool) -> Vec2 {
-    let extra = if expanded && matches!(kind, "gradient" | "color_output") {
+    let extra = if kind == "color_output" || (expanded && kind == "gradient") {
         102.0
     } else {
         0.0
@@ -456,6 +480,7 @@ impl GraphPanel {
             editing_gradient: false,
             error: None,
             inspector: false,
+            monitor: monitor::Monitor::default(),
             preview: gradient::Preview::default(),
             folded: HashSet::new(),
             palette: palette::Palette::default(),
@@ -508,8 +533,22 @@ impl GraphPanel {
         match graph {
             Ok(graph) => {
                 let clipboard = self.clipboard.take();
+                let inspector = self.inspector;
+                let prefs = self.monitor.prefs;
                 *self = Self::new(graph);
                 self.clipboard = clipboard;
+                self.inspector = inspector && self.graph.editable();
+                self.monitor.prefs = prefs;
+                if self.graph.editable()
+                    && let Some(i) = self
+                        .graph
+                        .nodes
+                        .iter()
+                        .position(|n| n.operation.kind == "wgsl")
+                {
+                    self.selected.push(i);
+                    self.inspector = true;
+                }
             }
             Err(error) => cx.notice(message(error)),
         }
@@ -643,7 +682,7 @@ impl Panel for GraphPanel {
             .take();
         if let Some(path) = requested {
             self.load_effect(&path, cx);
-            self.inspector = has_gradient(&self.graph);
+            self.inspector = self.graph.editable();
         }
         self.layout(ui, cx);
         if let Some(error) = self.error.take() {

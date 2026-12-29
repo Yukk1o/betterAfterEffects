@@ -346,6 +346,15 @@ impl GraphPanel {
             self.edit(self.graph.disconnect(s));
             ui.ctx().request_repaint();
         }
+        if canvas.secondary_clicked()
+            && let Hit::Port(s, true) = hovered
+        {
+            let node = &self.graph.nodes[s.node];
+            self.monitor
+                .pin(&node.id, &node.outputs[s.row], self.inspector);
+            self.inspector = true;
+            ui.ctx().request_repaint();
+        }
         if canvas.drag_started_by(Primary)
             && let Some(start) = ui.input(|i| i.pointer.press_origin())
             && let target = hit(&self.graph, &cards, z, start)
@@ -667,16 +676,45 @@ impl GraphPanel {
                 ("gradient", None) if self.draft.cards.contains_key(&i) => {
                     paint::gradient_detail(&painter, rect, z, self.draft.cards[&i], false);
                 }
-                ("color_output", None) if expanded && plan.is_some_and(|p| p.general) => {
-                    painter.text(
-                        gradient::preview_rect(rect, z).center(),
-                        Align2::CENTER_CENTER,
-                        tr("See composition"),
-                        paint::body(z),
-                        color::TITLE_TEXT,
-                    );
+                ("color_output", None) => {
+                    let area = gradient::preview_rect(rect, z);
+                    if let Some(handle) = self.monitor.output_handle() {
+                        let size = vec2(area.width(), area.width() * 9. / 16.);
+                        painter.image(
+                            egui::TextureId::User(handle),
+                            Rect::from_center_size(area.center(), size),
+                            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                            Color32::WHITE,
+                        );
+                        if self.monitor.output_error {
+                            let badge = Rect::from_min_size(
+                                area.left_bottom() - vec2(0., 20. * z),
+                                vec2(area.width(), 20. * z),
+                            );
+                            painter.rect_filled(badge, 0., Color32::from_black_alpha(200));
+                            painter.text(
+                                badge.center(),
+                                Align2::CENTER_CENTER,
+                                tr("Last valid frame"),
+                                paint::body(z),
+                                paint::WARNING,
+                            );
+                        }
+                    } else if self.monitor.output_error || !self.graph.editable() {
+                        paint::disconnected(&painter, rect, z);
+                    } else if plan.is_some() {
+                        painter.text(
+                            area.center(),
+                            Align2::CENTER_CENTER,
+                            tr("Compiling preview…"),
+                            paint::body(z),
+                            color::TITLE_TEXT,
+                        );
+                    } else {
+                        paint::disconnected(&painter, rect, z);
+                    }
                 }
-                ("gradient" | "color_output", None) if expanded => {
+                ("gradient", None) if expanded => {
                     paint::disconnected(&painter, rect, z);
                 }
                 _ => {}
@@ -687,6 +725,14 @@ impl GraphPanel {
                     let s = Socket { node: i, row };
                     let hot = hovered == Hit::Port(s, output);
                     let radius = (3.7 * z).clamp(2.6, 6.0) + if hot { 1.6 } else { 0.0 };
+                    let pinned = output && self.inspector && self.monitor.pinned(&node.id, port);
+                    if pinned {
+                        painter.circle_stroke(
+                            pos,
+                            radius + 3.,
+                            Stroke::new(1.4, color::ACCENT_HOVER),
+                        );
+                    }
                     let connected = !self.graph.editable()
                         || self
                             .graph
@@ -757,7 +803,13 @@ impl GraphPanel {
                         canvas.clone().on_hover_text(format!(
                             "{} · {}\n{}",
                             port_label,
-                            tr("Drag between matching ports. Right-click an input to disconnect."),
+                            tr(if pinned {
+                                "Right-click to return to final output"
+                            } else if output {
+                                "Right-click to preview this output"
+                            } else {
+                                "Drag between matching ports. Right-click an input to disconnect."
+                            }),
                             tr("Drop on empty space to add a connected node.")
                         ));
                     }
@@ -961,6 +1013,20 @@ mod tests {
             self.frame(vec![Event::PointerMoved(to)]);
             self.frame(vec![event(to, false)]);
         }
+    }
+
+    #[test]
+    fn right_clicking_an_output_toggles_the_preview_without_editing_wires() {
+        let mut c = Canvas::fixed(EXAMPLE);
+        let socket = pos2(100. + WIDTH, 100. + HEADER + ROW * 0.5);
+        let source = c.panel.graph.source.clone();
+        c.gesture(PointerButton::Secondary, socket, socket);
+        assert!(c.panel.inspector);
+        assert!(c.panel.monitor.pinned("uv", "value"));
+        c.gesture(PointerButton::Secondary, socket, socket);
+        assert!(!c.panel.monitor.pinned("uv", "value"));
+        assert_eq!(source, c.panel.graph.source);
+        assert!(c.panel.undo.is_empty());
     }
 
     #[test]

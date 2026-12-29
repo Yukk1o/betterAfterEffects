@@ -227,21 +227,12 @@ impl GraphPanel {
         if !ui.input(|i| i.pointer.primary_down()) {
             self.editing_gradient = false;
         }
-        if self.inspector
-            && self.selected_constant().is_none()
-            && self.selected_mapping().is_none()
-            && self.selected_wgsl().is_none()
-            && !self
-                .graph
-                .nodes
-                .iter()
-                .any(|n| n.operation.kind == "gradient")
-        {
-            self.inspector = false;
-        }
         let all = ui.available_rect_before_wrap();
         if !all.is_positive() {
             return;
+        }
+        if self.monitor.first_layout() {
+            self.inspector |= self.graph.editable() && all.width() >= 840. && all.height() >= 330.;
         }
         ui.allocate_rect(all, Sense::hover());
         let top = Rect::from_min_size(all.min, vec2(all.width(), 32.0));
@@ -259,12 +250,7 @@ impl GraphPanel {
         if self.inspector {
             let mut props = area;
             if area.width() >= 580.0 {
-                props.min.x = area.right()
-                    - if self.selected_wgsl().is_some() {
-                        (area.width() * 0.48).min(386.)
-                    } else {
-                        238.
-                    };
+                props.min.x = area.right() - self.inspector_width(area.width());
             }
             area.max.x = props.left();
             ui.painter().vline(
@@ -279,6 +265,11 @@ impl GraphPanel {
                     .layout(Layout::top_down(Align::Min)),
             );
             side.set_clip_rect(ui.clip_rect().intersect(props));
+            let selected = self.selected.last().copied();
+            side.scope(|ui| {
+                self.monitor
+                    .show(ui, cx, &self.graph, selected, self.wgsl.as_ref());
+            });
             if let Some(i) = self.selected_wgsl() {
                 self.wgsl_properties(&mut side, i);
             } else {
@@ -287,6 +278,8 @@ impl GraphPanel {
                     .show(&mut side, |ui| self.properties(ui));
             }
         }
+        self.monitor
+            .thumbnail(ui, cx, &self.graph, self.wgsl.as_ref());
         if area.is_positive() {
             let mut canvas = ui.new_child(
                 UiBuilder::new()
@@ -301,6 +294,14 @@ impl GraphPanel {
             ui.painter()
                 .hline(all.x_range(), y, Stroke::new(1.0, color::SEPARATOR));
         }
+    }
+
+    fn inspector_width(&self, available: f32) -> f32 {
+        (available * 0.48).min(if self.selected_wgsl().is_some() {
+            386.
+        } else {
+            284.
+        })
     }
 
     fn toolbar(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>, area: Rect) {
@@ -326,6 +327,8 @@ impl GraphPanel {
             }
             ui.separator();
             for (title, source) in [
+                ("Prism Dial", image_graph::PRISM_DIAL),
+                ("Pulse Rings", image_graph::PULSE_PORTS),
                 ("Gradient template", EXAMPLE),
                 ("Invert input", image_graph::INVERT),
                 ("UV Mapping", image_graph::UV_MAPPING),
@@ -446,13 +449,16 @@ impl GraphPanel {
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if self.inspector
-                || self.selected_constant().is_some()
-                || self.selected_mapping().is_some()
-                || self.selected_wgsl().is_some()
-                || self.graph.plan.is_some_and(|p| p.gradient.is_some())
-            {
-                if tool(ui, Glyph::Sliders, "Node settings", true, self.inspector).clicked() {
+            if self.inspector || self.graph.editable() {
+                if tool(
+                    ui,
+                    Glyph::Sliders,
+                    "Preview and node settings",
+                    true,
+                    self.inspector,
+                )
+                .clicked()
+                {
                     self.inspector = !self.inspector;
                 }
                 if ui.available_width() > 100.0 {
@@ -465,7 +471,7 @@ impl GraphPanel {
             if ui.available_width() > 120.0 && area.is_positive() && !self.graph.nodes.is_empty() {
                 let mut viewport = area;
                 if self.inspector && area.width() >= 580.0 {
-                    viewport.max.x -= 238.0;
+                    viewport.max.x -= self.inspector_width(area.width());
                 }
                 let mut view = self
                     .view
@@ -716,12 +722,13 @@ impl GraphPanel {
     fn properties(&mut self, ui: &mut Ui) {
         let constant = self.selected_constant();
         let mapping = self.selected_mapping();
+        let gradient = self.graph.plan.and_then(|p| p.gradient);
         ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(tr(if mapping.is_some() {
                     "UV Mapping"
-                } else if constant.is_some() {
+                } else if constant.is_some() || gradient.is_none() {
                     "Node settings"
                 } else {
                     "Gradient settings"
@@ -778,7 +785,11 @@ impl GraphPanel {
             return;
         }
         let Some((plan, mut g)) = self.graph.plan.and_then(|p| Some((p, p.gradient?))) else {
-            ui.label(tr("Connect all nodes to a single output before applying."));
+            if self.graph.plan.is_none() {
+                ui.label(tr("Connect all nodes to a single output before applying."));
+            } else if let Some(node) = self.selected.last().and_then(|&i| self.graph.nodes.get(i)) {
+                ui.label(palette::title(node));
+            }
             return;
         };
         let before = g;
