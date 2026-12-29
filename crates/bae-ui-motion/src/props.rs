@@ -913,7 +913,27 @@ pub(crate) fn effect_nodes(stage: &Stage, layer: &PrimPath) -> Vec<Node> {
             if !v.is_a(&PrimType::EFFECT) {
                 return None;
             }
-            let match_name_of = query::static_value(&v, "match_name")
+            let group = |children| Node::Group {
+                id: format!("{layer}#{e}"),
+                label: crate::effects::shown_name(stage, &e),
+                children,
+            };
+            // Reuse the exposed port order, including unedited defaults from
+            // projects that stored only the graph source.
+            if let Some(graph) = bae_model::effect::image_graph::Layout::of(&v) {
+                return Some(group(
+                    graph
+                        .fields
+                        .iter()
+                        .map(|field| Node::Prop {
+                            path: e.clone(),
+                            attr: bae_model::effect::param_attr(field.param.id),
+                            label: crate::effects::graph_label(field),
+                        })
+                        .collect(),
+                ));
+            }
+            let match_name = query::static_value(&v, "match_name")
                 .and_then(|m| m.as_str().map(str::to_owned))
                 .unwrap_or_default();
             let mut params: Vec<&str> = v
@@ -924,15 +944,12 @@ pub(crate) fn effect_nodes(stage: &Stage, layer: &PrimPath) -> Vec<Node> {
                 // its Expansion and Density are in its Mesh group.
                 .filter(|n| {
                     let data = ("param:0004"..="param:0007").contains(n);
-                    !(match_name_of == bae_motion::puppet::PUPPET && data)
+                    !(match_name == bae_motion::puppet::PUPPET && data)
                 })
                 // Nor is how much of a layer parameter's layer is read.
                 .filter(|n| !crate::effects::is_layer_stage(stage, &e, n))
                 .collect();
             params.sort_unstable();
-            let match_name = query::static_value(&v, "match_name")
-                .and_then(|m| m.as_str().map(str::to_owned))
-                .unwrap_or_default();
             let controls = crate::effects::instance_controls(stage, &e);
             let control = |id: u32| controls.as_ref()?.get(&id);
             let mut children: Vec<Node> = params
@@ -963,11 +980,7 @@ pub(crate) fn effect_nodes(stage: &Stage, layer: &PrimPath) -> Vec<Node> {
             if match_name == bae_motion::paint::PAINT {
                 children.extend(paint_strokes(stage, layer, &e));
             }
-            Some(Node::Group {
-                id: format!("{layer}#{e}"),
-                label: crate::effects::shown_name(stage, &e),
-                children,
-            })
+            Some(group(children))
         })
         .collect()
 }
@@ -1360,6 +1373,9 @@ fn is_modified(stage: &Stage, layer: &PrimPath, path: &PrimPath, attr: &str) -> 
 fn starting_value(stage: &Stage, layer: &PrimPath, path: &PrimPath, attr: &str) -> Option<Value> {
     let view = stage.prim(path)?;
     if let Some(id) = bae_model::effect::param_id(attr) {
+        if let Some(layout) = bae_model::effect::image_graph::Layout::of(&view) {
+            return bae_motion::effect::instance_default(stage, layer, &layout.field(id)?.param);
+        }
         let name = query::static_value(&view, "match_name")?;
         let def = crate::effects::definition(name.as_str()?)?;
         return bae_motion::effect::instance_default(stage, layer, def.param(id)?);

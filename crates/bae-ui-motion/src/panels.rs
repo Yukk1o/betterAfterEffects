@@ -517,7 +517,7 @@ impl Panel for EffectControlsPanel {
                 .filter_map(|e| {
                     let prim = cx.stage.prim(&e)?;
                     let name = bae_motion::query::static_value(&prim, "match_name")?;
-                    let def = registries.def(name.as_str()?)?;
+                    let def = registries.instance_def(cx.stage, &e, name.as_str()?)?;
                     Some((e, def))
                 })
                 .collect();

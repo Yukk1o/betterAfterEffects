@@ -1225,9 +1225,9 @@ impl bae_model::Command for ResetEffects {
                     AttrSpec::with_value(Value::String("{}".into())),
                 )?;
             }
-            let defaults = graph::Defaults::read(tx.stage(), e, &layer, &match_name);
+            let def = graph::for_reset(tx.stage(), e, def);
             for param in &def.params {
-                let Some(default) = defaults.value(tx.stage(), &layer, param) else {
+                let Some(default) = instance_default(tx.stage(), &layer, param) else {
                     continue;
                 };
                 let attr = param_attr(param.id);

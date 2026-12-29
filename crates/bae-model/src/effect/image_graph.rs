@@ -1,5 +1,7 @@
 //! Bridge between the portable graph compiler and BAE effect instances.
 pub use bae_graph_core::*;
+mod controls;
+pub use controls::{Field, Layout, gradient_kind, uniform_value};
 
 /// Stable identity shared by commands, animation evaluation and rendering.
 pub const MATCH_NAME: &str = "BAE Image Graph";

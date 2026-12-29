@@ -143,6 +143,13 @@ pub fn value_range(view: &PrimView<'_>, attr: &str) -> Option<(f64, f64)> {
     if let Some((name, id)) = parameter(view, attr) {
         let [min, max] = match name {
             layer_styles::RENDER_ID => layer_styles::range(id),
+            bae_model::effect::image_graph::MATCH_NAME => {
+                bae_model::effect::image_graph::Layout::of(view)?
+                    .field(id)?
+                    .param
+                    .kind
+                    .range()
+            }
             _ => effect_params()?.range(name, id),
         }?;
         return (min <= max).then_some((min, max));

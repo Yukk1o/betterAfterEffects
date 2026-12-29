@@ -137,7 +137,7 @@ fn handles(
             .map_or(8, |v| v as usize);
         let color = prefs.handle_color(theme::label_color(label));
         for e in layer.effects.iter().filter(|e| effects.contains(&e.path)) {
-            let Some(def) = registries.def(&e.match_name) else {
+            let Some(def) = registries.instance_def(cx.stage, &e.path, &e.match_name) else {
                 continue;
             };
             for param in &def.params {

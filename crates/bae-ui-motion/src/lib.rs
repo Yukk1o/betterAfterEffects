@@ -144,7 +144,11 @@ pub fn attr_display_name(
             .as_ref()
             .and_then(|v| v.value("match_name"))
             .and_then(|m| m.as_str())
-        && let Some(label) = effects::param_label_of(match_name, id)
+        && let Some(label) = view
+            .as_ref()
+            .and_then(bae_model::effect::image_graph::Layout::of)
+            .and_then(|layout| layout.field(id).map(effects::graph_label))
+            .or_else(|| effects::param_label_of(match_name, id))
     {
         return label;
     }

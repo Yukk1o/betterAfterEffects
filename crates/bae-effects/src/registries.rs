@@ -35,6 +35,23 @@ impl EffectRegistries {
         self.defs.get(&registry_id(match_name))
     }
 
+    /// A graph's definition belongs to its source. Never replace the global
+    /// registration, which is shared by every layer and every open project.
+    pub fn instance_def(
+        &self,
+        stage: &bae_model::Stage,
+        effect: &bae_model::PrimPath,
+        match_name: &str,
+    ) -> Option<Arc<EffectDef>> {
+        let def = self.def(match_name)?;
+        if match_name == bae_model::effect::image_graph::MATCH_NAME
+            && let Some(layout) = bae_model::effect::image_graph::Layout::of(&stage.prim(effect)?)
+        {
+            return Some(layout.definition(&def, chinese()));
+        }
+        Some(def)
+    }
+
     /// The catalog entry of `match_name` (built-in effects).
     pub fn info(&self, match_name: &str) -> Option<Arc<EffectInfo>> {
         self.infos.get(&registry_id(match_name))
@@ -243,6 +260,9 @@ pub fn chinese() -> bool {
 
 /// Localized label of `param` of effect `match_name`.
 pub fn param_label(match_name: &str, param: &EffectParamDef) -> String {
+    if match_name == bae_model::effect::image_graph::MATCH_NAME && param.default.is_some() {
+        return param.name.clone();
+    }
     if chinese()
         && let Some(info) = global().and_then(|r| r.info(match_name))
         && let Some((_, zh)) = info.param_names_zh.iter().find(|(id, _)| *id == param.id)

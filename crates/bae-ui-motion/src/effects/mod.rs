@@ -431,11 +431,19 @@ pub(crate) fn is_layer_stage(stage: &Stage, effect: &PrimPath, attr: &str) -> bo
         && param_of(stage, effect, attr).is_none_or(|(_, p)| p.flags.hidden)
 }
 
+pub(crate) fn graph_label(field: &bae_model::effect::image_graph::Field) -> String {
+    if chinese() {
+        field.zh.clone()
+    } else {
+        field.param.name.clone()
+    }
+}
+
 /// The items of `attr` when it is a popup of the effect `effect` (the
 /// Timeline's dropdown).
 pub(crate) fn popup_of(stage: &Stage, effect: &PrimPath, attr: &str) -> Option<Vec<String>> {
     let match_name = bae_motion::query::static_value(&stage.prim(effect)?, "match_name")?;
-    let def = global()?.def(match_name.as_str()?)?;
+    let def = global()?.instance_def(stage, effect, match_name.as_str()?)?;
     let param = def.param(bae_model::effect::param_id(attr)?)?;
     if let Some(items) =
         instance_controls(stage, effect).and_then(|c| c.get(&param.id)?.choices.clone())
@@ -455,7 +463,7 @@ pub(crate) fn param_of(
 ) -> Option<(String, EffectParamDef)> {
     let match_name = bae_motion::query::static_value(&stage.prim(effect)?, "match_name")?;
     let match_name = match_name.as_str()?.to_owned();
-    let def = global()?.def(&match_name)?;
+    let def = global()?.instance_def(stage, effect, &match_name)?;
     let param = def.param(bae_model::effect::param_id(attr)?)?.clone();
     Some((match_name, param))
 }

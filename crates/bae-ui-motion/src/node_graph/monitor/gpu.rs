@@ -21,6 +21,7 @@ pub(super) struct Gpu {
     slot: ViewportTextureId,
     layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
+    constants: Vec<[[u8; 4]; 4]>,
     image_coords: Option<wgpu::Buffer>,
     group: Option<wgpu::BindGroup>,
     job: Option<Job>,
@@ -96,6 +97,7 @@ impl Gpu {
             slot,
             layout,
             uniforms,
+            constants: Vec::new(),
             image_coords,
             group: None,
             job: None,
@@ -261,19 +263,29 @@ impl Gpu {
         }
         let header = header.map(f32::to_le_bytes);
         queue.write_buffer(&self.uniforms, 0, header.as_flattened());
-        if self
-            .last
-            .as_ref()
-            .is_none_or(|f| f.revision != revision || f.stopped != next.stopped)
+        if (changed && !graph.controls.is_empty())
+            || self
+                .last
+                .as_ref()
+                .is_none_or(|f| f.revision != revision || f.stopped != next.stopped)
         {
             let start = if source.is_some() { 6 } else { 0 };
-            let data: Vec<_> = graph.values[start..]
-                .iter()
-                .flatten()
-                .flat_map(|v| v.to_le_bytes())
-                .collect();
-            if !data.is_empty() {
-                queue.write_buffer(&self.uniforms, 32 + 16 * start as u64, &data);
+            self.constants.clear();
+            self.constants.extend(
+                graph.values[start..]
+                    .iter()
+                    .map(|row| row.map(f32::to_le_bytes)),
+            );
+            if let Some(effect) = source.and_then(|(f, _)| f.effect.as_ref()) {
+                for control in &graph.controls {
+                    let value =
+                        super::image_graph::uniform_value(control, effect.param(control.id));
+                    self.constants[control.slot] = value.map(f32::to_le_bytes);
+                }
+            }
+            if !self.constants.is_empty() {
+                let data = self.constants.as_flattened().as_flattened();
+                queue.write_buffer(&self.uniforms, 32 + 16 * start as u64, data);
             }
         }
         let mut encoder = device.create_command_encoder(&Default::default());

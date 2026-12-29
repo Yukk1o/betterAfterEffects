@@ -289,6 +289,58 @@ fn instance_keyframes_use_stretched_layer_time_without_editing_defaults() {
 }
 
 #[test]
+fn animated_wgsl_ports_drive_the_pinned_branch_and_output_with_cached_pipelines() {
+    let Some(mut p) = Project::new() else { return };
+    let comp = p.comp(320, 160);
+    let layer = p.red(&comp);
+    let mut graph: serde_json::Value = serde_json::from_slice(image_graph::PRISM_DIAL).unwrap();
+    let outputs = &mut graph["nodes"][0]["operation"]["outputs"];
+    outputs[0]["expression"] = json!("vec4f(rate / 6.0, angle / 90.0, flip * bands / 3.0, 1.0)");
+    outputs[1]["expression"] = json!("1.0");
+    let effect = p.graph(&layer, graph.to_string().as_bytes());
+    let layout = image_graph::Layout::of(&p.stage.prim(&effect).unwrap()).unwrap();
+    let attr = |name| bae_model::effect::param_attr(layout.id(name).unwrap());
+    for (name, value) in [
+        ("Rotation", Value::Float(45.)),
+        ("Reverse", Value::Bool(true)),
+        ("Density", Value::Int(3)),
+    ] {
+        p.cmd(
+            "attr.set",
+            json!({"path":effect,"attr":attr(name),"value":value}),
+        );
+    }
+    for (time, speed) in [(0., 0.), (1., 6.)] {
+        p.cmd("key.set", json!({"path":effect,"attr":attr("Speed"),"time":Time::from_seconds(time),"keyframe":Keyframe::linear(Value::Float(speed))}));
+    }
+    p.open(&comp, &layer, &effect);
+    p.ready();
+    p.panel.monitor.pin("pulse", "light", true);
+    p.ready();
+    let shader = |s: &Stream| s.gpu.as_ref().unwrap().current.as_ref().unwrap().0.clone();
+    let m = &p.panel.monitor;
+    let (branch, output) = (shader(&m.branch), shader(&m.output));
+    let info = bae_motion::query::comp_info(&p.stage, &comp).unwrap();
+    for (time, expected) in [(0.0, 0u8), (0.5, 128), (1.0, 255), (0.25, 64)] {
+        p.session.lock().set_time(&info, Time::from_seconds(time));
+        p.ready();
+        let m = &p.panel.monitor;
+        assert!(Arc::ptr_eq(&branch, &shader(&m.branch)));
+        assert!(Arc::ptr_eq(&output, &shader(&m.output)));
+        for pinned in [true, false] {
+            let (_, pixels) = p.pixels(pinned);
+            assert!(
+                pixels[0].abs_diff(expected) <= 1,
+                "at {time}, pinned={pinned}: {:?}",
+                &pixels[..4]
+            );
+            assert!(matches!(&pixels[1..4], [127 | 128, 255, 255]));
+        }
+    }
+    assert!(p.panel.undo.is_empty());
+}
+
+#[test]
 fn adjustment_reads_the_backdrop_of_a_precomp_and_detaches_on_project_change() {
     let Some(mut p) = Project::new() else { return };
     let nested = p.comp(320, 160);

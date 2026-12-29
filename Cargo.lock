@@ -817,7 +817,7 @@ dependencies = [
 [[package]]
 name = "bae-graph-core"
 version = "0.1.0"
-source = "git+https://github.com/Yukk1o/BAE-Enhanced.git?rev=aac059c4496e144dfbb07616fa68f45fa85d379b#aac059c4496e144dfbb07616fa68f45fa85d379b"
+source = "git+https://github.com/Yukk1o/BAE-Enhanced.git?rev=97f7bff5d7d9d5847f839f87e2deebbafe978b4c#97f7bff5d7d9d5847f839f87e2deebbafe978b4c"
 dependencies = [
  "serde",
  "serde_json",

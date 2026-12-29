@@ -799,6 +799,98 @@ fn a_row_too_wide_leaves_the_columns_where_they_are() {
 }
 
 #[test]
+fn node_graph_controls_have_instance_labels_types_and_stable_pick_whips() {
+    use crate::props::Node;
+    use bae_model::effect::{image_graph as graph, param_attr};
+    let mut fx = Fx::new();
+    let layer = fx.comp_with_layer();
+    let out = fx.run(
+        "node_graph.apply",
+        json!({
+            "layer":layer,"source":std::str::from_utf8(graph::PRISM_DIAL).unwrap()
+        }),
+    );
+    let effect = PrimPath::new(out["effects"][0].as_str().unwrap()).unwrap();
+    let mut panel = crate::EffectControlsPanel::default();
+    assert!(fx.frame("effect_controls", &mut panel).is_empty());
+    let reg = registries(&fx.resources).unwrap();
+    let def = reg
+        .instance_def(&fx.stage, &effect, graph::MATCH_NAME)
+        .unwrap();
+    let layout = graph::Layout::of(&fx.stage.prim(&effect).unwrap()).unwrap();
+    assert_eq!(def.params.len(), 4);
+    assert_eq!(reg.def(graph::MATCH_NAME).unwrap().params.len(), 5);
+    assert_eq!(def.params[0].kind, bae_model::ParamKind::Angle);
+    assert_eq!(def.params[1].kind, bae_model::ParamKind::Checkbox);
+    assert_eq!(
+        popup_of(&fx.stage, &effect, &param_attr(def.params[2].id))
+            .unwrap()
+            .len(),
+        3
+    );
+    let id = layout.id("Speed").unwrap();
+    let attr = param_attr(id);
+    assert_eq!(
+        slider_range(&fx.stage, &effect, def.param(id).unwrap()),
+        Some([0., 6.])
+    );
+    let rows = crate::props::effect_nodes(&fx.stage, &layer);
+    let Node::Group { children, .. } = &rows[0] else {
+        panic!("missing group")
+    };
+    let visible = children
+        .iter()
+        .filter_map(|n| match n {
+            Node::Prop { attr, label, .. } if attr.starts_with("param:") => {
+                Some((attr.clone(), label.clone()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        visible,
+        def.params
+            .iter()
+            .map(|p| (param_attr(p.id), p.name.clone()))
+            .collect::<Vec<_>>()
+    );
+    let whip = crate::expr::reference(&fx.stage, &layer, &effect, Some(&attr)).unwrap();
+    assert!(whip.contains(&format!("{}-{id:04}", graph::MATCH_NAME)));
+    let mut g: serde_json::Value = serde_json::from_slice(graph::PRISM_DIAL).unwrap();
+    g["nodes"][0]["operation"]["inputs"][3]["english_name"] = json!("Rate");
+    g["nodes"][0]["operation"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    fx.run(
+        "node_graph.apply",
+        json!({"layer":layer,"effect":effect,"source":g.to_string()}),
+    );
+    assert_eq!(
+        crate::expr::reference(&fx.stage, &layer, &effect, Some(&attr)),
+        Some(whip.clone())
+    );
+    for source in [
+        format!("{whip}.value * 2"),
+        format!("var p = {whip}; p.value * 2;"),
+    ] {
+        fx.run(
+            "attr.set_expression",
+            json!({"path":layer,"attr":"transform:rotation","source":source}),
+        );
+        let (value, _) = bae_anim::Evaluator::new()
+            .evaluate_attribute_traced(
+                &fx.stage,
+                &layer,
+                "transform:rotation",
+                bae_model::Time::ZERO,
+            )
+            .unwrap();
+        assert_eq!(value, Value::Float(3.));
+    }
+}
+
+#[test]
 fn effect_controls_show_definition_controls() {
     let mut fx = Fx::new();
     let layer = fx.comp_with_layer();

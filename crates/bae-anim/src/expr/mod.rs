@@ -1958,7 +1958,10 @@ fn property_chain(
         match control_param_names(&e.match_name) {
             Some([name, _]) if attr == "param:0001" => name.to_owned(),
             _ => id
-                .and_then(|id| crate::effect_params::effect_params()?.name(&e.match_name, id))
+                .and_then(|id| match &e.graph {
+                    Some(layout) => Some(layout.field(id)?.param.name.clone()),
+                    None => crate::effect_params::effect_params()?.name(&e.match_name, id),
+                })
                 .unwrap_or_else(|| attr.to_owned()),
         }
     } else if let Some((e, pin)) = layer.effects.iter().find_map(|e| {
@@ -2064,9 +2067,13 @@ fn property_index(layer: &crate::eval::CompiledLayer, prim: &str, attr: &str) ->
         // An effect parameter's position as AE numbers it (`effect(…)(n)`
         // reads it back); its id for an effect the app does not know.
         let id: u32 = param.parse().ok()?;
-        let Some((p, effect)) = crate::effect_params::effect_params()
-            .zip(layer.effects.iter().find(|e| e.path.as_str() == prim))
-        else {
+        let Some(effect) = layer.effects.iter().find(|e| e.path.as_str() == prim) else {
+            return Some(id as usize);
+        };
+        if let Some(layout) = &effect.graph {
+            return layout.position(id);
+        }
+        let Some(p) = crate::effect_params::effect_params() else {
             return Some(id as usize);
         };
         return match p.position(&effect.match_name, id) {
@@ -2963,6 +2970,15 @@ mod param_name_tests {
 /// whether that stays so: not for an effect the app has no definition of (its
 /// plug-in may still be loading).
 fn param_attr(e: &crate::eval::CompiledEffect, which: fast::Which<'_>) -> Option<(String, bool)> {
+    if let Some(layout) = &e.graph {
+        let id = match which {
+            fast::Which::Index(i) => *layout.expression_ids.get(i.checked_sub(1)?)?,
+            fast::Which::Name(s) => layout.id(s).or_else(|| s.parse().ok())?,
+        };
+        return layout
+            .field(id)
+            .map(|_| (bae_model::effect::param_attr(id), true));
+    }
     // The Puppet effect's fourth is its group (`arap`), not a parameter.
     if e.match_name == PUPPET && matches!(which, fast::Which::Index(4..)) {
         return None;
@@ -3824,7 +3840,9 @@ fn install_host<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
                 info.set("layerControl", e.match_name == "ADBE Layer Control")?;
                 info.set("puppet", e.match_name == PUPPET)?;
                 // Its parameters plus Compositing Options and Masks (AE).
-                let params = if control_param_names(&e.match_name).is_some() {
+                let params = if let Some(layout) = &e.graph {
+                    layout.expression_ids.len()
+                } else if control_param_names(&e.match_name).is_some() {
                     1
                 } else {
                     crate::effect_params::effect_params()

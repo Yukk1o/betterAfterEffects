@@ -91,6 +91,7 @@ pub fn static_value(view: &PrimView<'_>, attr: &str) -> Option<Value> {
         view.prim_type()
             .and_then(|t| attr_def(t, attr))
             .and_then(|d| d.default.to_value())
+            .or_else(|| bae_model::effect::image_graph::Layout::port_default(view, attr))
     })
 }
 

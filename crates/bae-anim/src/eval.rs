@@ -227,7 +227,10 @@ impl Prop {
             Some(curve) => Some(Prop::Curve(Box::new(curve))),
             None => spec.value.clone().map(Prop::Static),
         }
-        .or_else(|| default_of(view.prim_type(), attr).map(Prop::Static));
+        .or_else(|| default_of(view.prim_type(), attr).map(Prop::Static))
+        .or_else(|| {
+            bae_model::effect::image_graph::Layout::port_default(view, attr).map(Prop::Static)
+        });
         let prop = match &spec.expression {
             Some(e) if e.enabled && !e.source.trim().is_empty() => Prop::Expr(Box::new(ExprProp {
                 base: base.unwrap_or(Prop::Static(Value::Float(0.0))),
@@ -684,6 +687,8 @@ pub(crate) struct CompiledEffect {
     pub(crate) match_name: String,
     pub(crate) enabled: bool,
     pub(crate) params: Vec<(String, Prop)>,
+    /// A node graph has an effect-local property list, unlike registered effects.
+    pub(crate) graph: Option<Arc<bae_model::effect::image_graph::Layout>>,
     /// What expressions call them ([`crate::expr::ParamNames`]).
     pub(crate) names: crate::expr::ParamNames,
     /// Its sliders of percentages, by `param:<id>`.
@@ -1688,7 +1693,26 @@ fn compile_layer(
         }
         // A parameter left at its default is not stored: it reads as the
         // default (`effect("Gain")("Slider")` on a new Slider Control is 0).
-        if let Some(defs) = crate::effect_params::effect_params() {
+        let graph = bae_model::effect::image_graph::Layout::of(&ev);
+        if let Some(layout) = &graph {
+            // Older WGSL instances carried only their node source. Defaults
+            // remain readable without silently rewriting the project on open.
+            for field in &layout.fields {
+                let id = format!("{:04}", field.param.id);
+                if !field.param.flags.relative_default
+                    && let Some(default) = &field.param.default
+                    && !params.iter().any(|(key, _)| *key == id)
+                {
+                    params.push((id, Prop::Static(default.clone())));
+                }
+            }
+            if let Some(state) = ev.value(bae_model::effect::STATE_ATTR) {
+                params.push((
+                    bae_model::effect::STATE_PARAM.to_string(),
+                    Prop::Static(state.clone()),
+                ));
+            }
+        } else if let Some(defs) = crate::effect_params::effect_params() {
             for (id, value) in defs.defaults(&match_name) {
                 let id = format!("{id:04}");
                 if !params.iter().any(|(i, _)| *i == id) {
@@ -1714,6 +1738,7 @@ fn compile_layer(
             .map(Arc::new);
         Some(CompiledEffect {
             fixed_params,
+            graph,
             names: Default::default(),
             shares,
             name: ev
@@ -4113,6 +4138,9 @@ impl Evaluator {
             None => None,
         }
         .or_else(|| default_of(prim_type, attr).map(Prop::Static))
+        .or_else(|| {
+            bae_model::effect::image_graph::Layout::port_default(&view, attr).map(Prop::Static)
+        })
         .ok_or_else(|| EvalError::NoValue {
             prim: prim.clone(),
             attr: attr.to_owned(),

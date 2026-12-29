@@ -672,7 +672,9 @@ pub(crate) fn show(
             .and_then(|v| query::static_value(&v, "match_name"))
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default();
-        let def = registries.as_ref().and_then(|r| r.def(&match_name));
+        let def = registries
+            .as_ref()
+            .and_then(|r| r.instance_def(cx.stage, effect, &match_name));
         let warning = super::below_project_depth(cx.stage, &match_name)
             .then(|| tr("This effect works in 8 bits per channel").to_owned())
             .or_else(|| {
@@ -1066,6 +1068,7 @@ fn params(
     let mut hidden_from: Option<usize> = None;
     for (index, param) in def.params.iter().enumerate() {
         if graph
+            && param.default.is_none()
             && !cx
                 .stage
                 .prim(effect)

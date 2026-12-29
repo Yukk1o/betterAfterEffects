@@ -67,6 +67,14 @@ fn property_ref(stage: &Stage, layer: &PrimPath, path: &PrimPath, attr: &str) ->
         // names repeat; `effect(…)(n)` reads it back. An effect the app has
         // no definition of reads its parameter id.
         let id: u32 = attr.strip_prefix("param:")?.parse().ok()?;
+        if let Some(layout) = bae_model::effect::image_graph::Layout::of(&prim) {
+            // Names and display positions can change when editing the graph.
+            // A disk-id reference survives both, even with duplicate names.
+            let key = format!("{}-{id:04}", bae_model::effect::image_graph::MATCH_NAME);
+            return layout
+                .field(id)
+                .map(|_| format!("effect({name})({})", js(&key)));
+        }
         let of = query::static_value(&prim, "match_name");
         if of.as_ref().and_then(Value::as_str) == Some(bae_motion::puppet::PUPPET)
             && let Some(number) = ["expansion", "density"].get((id as usize).wrapping_sub(4))

@@ -5,6 +5,8 @@ use bae_model::effect::{
 };
 use bae_render::{RenderPurpose, Resolution};
 
+mod controls;
+
 fn text(data: &[u8]) -> &str {
     std::str::from_utf8(data).unwrap()
 }

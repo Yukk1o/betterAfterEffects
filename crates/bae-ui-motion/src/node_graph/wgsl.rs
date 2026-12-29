@@ -688,6 +688,22 @@ impl GraphPanel {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width((ui.available_width() - 5.).max(1.));
+                if !d.settings
+                    && self.monitor.live()
+                    && d.inputs.iter().any(|p| {
+                        p.default.is_some()
+                            && p.expose.unwrap_or(true)
+                            && !self.graph.wires.iter().any(|(_, to)| {
+                                to.node == i && node.inputs.get(to.row) == Some(&p.key)
+                            })
+                    })
+                {
+                    ui.label(
+                        RichText::new(tr("Defaults only. Animate in Effect Controls."))
+                            .small()
+                            .color(color::TEXT),
+                    );
+                }
                 let mut remove = None;
                 let new_input =
                     d.settings && section(ui, "Input ports", d.inputs.len(), 32, "New input");

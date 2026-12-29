@@ -8,7 +8,7 @@ use bae_model::effect::{
     STATE_PARAM,
     image_graph::{self, Compiled, Control, MATCH_NAME},
 };
-use bae_model::{Bytes, EffectDef, ParamKind, Value};
+use bae_model::{Bytes, EffectDef, Value};
 use bae_render::{Effect, EffectParams, EncodeContext, GpuImage, IRect, RenderError};
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -40,19 +40,7 @@ pub(super) fn register(r: &mut Registry) {
     let mut builder = DefBuilder::new(MATCH_NAME, "Image Graph", "Generate");
     for control in Control::ALL {
         let (name, zh) = control.names();
-        let kind = match control {
-            Control::ColorA | Control::ColorB => ParamKind::Color,
-            Control::Start | Control::End => ParamKind::Point,
-            Control::Falloff => ParamKind::Slider {
-                valid_min: 0.001,
-                valid_max: 1000.0,
-                slider_min: 0.001,
-                slider_max: 5.0,
-                precision: 3,
-                integer: false,
-                display: "none".to_owned(),
-            },
-        };
+        let kind = image_graph::gradient_kind(control);
         builder.push(control as u32, name, zh, kind, None);
     }
     let (def, labels) = builder.build();
@@ -192,6 +180,10 @@ impl TargetEffect for ImageGraph {
             |u, at| {
                 for (i, c) in compiled.constants.iter().enumerate() {
                     u.f32s(at + (i + 6) * 16, c);
+                }
+                for control in &compiled.controls {
+                    let value = image_graph::uniform_value(control, p.value(control.id));
+                    u.f32s(at + (control.slot + 6) * 16, &value);
                 }
                 u.f32s(at + 80, &p.layer_bounds.size().map(|n| n as f32));
                 u.u32(STORE, p.store() as u32)
