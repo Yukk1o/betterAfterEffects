@@ -1,6 +1,22 @@
-> **[BAE增强版](https://github.com/Yukk1o/BAE-Enhanced)** · [节点模板与构建说明](https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/desktop.md)
->
-> 在「窗口 → 节点图」中选择模板并添加到图层。下方为上游项目介绍和下载入口，原版安装包不含节点编辑器。
+<h1 align="center">
+  <img src="assets/icons/app/bae.svg" alt="" width="54" valign="middle"> BAE 增强版
+</h1>
+
+<p align="center">用节点制作效果，导出原版 BAE 插件。</p>
+
+<p align="center">
+  <strong><a href="https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/desktop.md">构建指南</a></strong> ·
+  <a href="https://yukk1o.github.io/BAE-Enhanced/">在线编辑</a> ·
+  <a href="https://github.com/Yukk1o/BAE-Enhanced">项目主页</a> ·
+  <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/camera.md"><img src="docs/images/node-graph-zh.png" width="960" alt="暮色涟漪的节点连线与渲染结果，点击查看摄影机示例"></a>
+</p>
+
+<details>
+<summary>原版 BAE 的介绍、下载与开发文档</summary>
 
 <h1 align="center">
   <img src="assets/icons/app/bae.svg" alt="" width="56" valign="middle"> BAE
@@ -249,6 +265,8 @@ Windows 上如果出现“Windows 已保护你的电脑”，点“更多信息�
 ## 给开发者
 
 [编译和运行](docs/BUILDING.md) · [产品愿景](docs/VISION.md) · [技术架构](docs/ARCHITECTURE.md) · [工作流](docs/WORKSTREAMS.md) · [给开发 Agent 的规则](AGENTS.md) · [用户文档](docs/user/README.md)
+
+</details>
 
 ## 许可证
 

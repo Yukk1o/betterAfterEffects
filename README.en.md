@@ -1,6 +1,22 @@
-> **[BAE Enhanced](https://github.com/Yukk1o/BAE-Enhanced)** · [Templates and build instructions](https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/desktop.md)
->
-> Open Window → Node Graph, choose a template and add it to a layer. The upstream downloads below do not include the node editor.
+<h1 align="center">
+  <img src="assets/icons/app/bae.svg" alt="" width="54" valign="middle"> BAE Enhanced
+</h1>
+
+<p align="center">Build effects with nodes and export them as plug-ins for standard BAE.</p>
+
+<p align="center">
+  <strong><a href="https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/desktop.md">Build guide</a></strong> ·
+  <a href="https://yukk1o.github.io/BAE-Enhanced/">Web editor</a> ·
+  <a href="https://github.com/Yukk1o/BAE-Enhanced">Project</a> ·
+  <a href="README.md">中文</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/camera.md"><img src="docs/images/node-graph-en.png" width="960" alt="The Stillwater node graph and its output. Open the camera example."></a>
+</p>
+
+<details>
+<summary>Original BAE overview, downloads and developer documentation</summary>
 
 <h1 align="center">
   <img src="assets/icons/app/bae.svg" alt="" width="56" valign="middle"> BAE
@@ -247,6 +263,8 @@ On Windows, if you see "Windows protected your PC", click More info, then Run an
 ## For developers
 
 [Building and running](docs/BUILDING.md) · [Vision](docs/VISION.md) · [Architecture](docs/ARCHITECTURE.md) · [Workstreams](docs/WORKSTREAMS.md) · [Rules for agents](AGENTS.md) (in Chinese)
+
+</details>
 
 ## License
 
