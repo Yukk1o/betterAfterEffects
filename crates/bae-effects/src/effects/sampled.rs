@@ -88,9 +88,34 @@ impl Shader {
         stage: [u32; 2],
         extra: impl FnOnce(&mut UniformWriter, usize),
     ) -> Result<GpuImage, RenderError> {
+        self.dispatch_code(entry, target, v, roi, input, aux, stage, None, extra)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_code<const N: usize>(
+        &self,
+        entry: &'static str,
+        target: &mut dyn EffectTarget,
+        v: Params<'_>,
+        roi: IRect,
+        input: &GpuImage,
+        aux: [Option<&GpuImage>; N],
+        stage: [u32; 2],
+        body: Option<std::sync::Arc<str>>,
+        extra: impl FnOnce(&mut UniformWriter, usize),
+    ) -> Result<GpuImage, RenderError> {
         const { assert!(N <= 4) };
         let rt = gpu::runtime(target.gpu());
-        let kernel = self.kernel_at(&rt, target.format(), entry)?;
+        let kernel = image_grid::kernel_with_body(
+            &rt,
+            target.format(),
+            self.label,
+            self.source,
+            entry,
+            BYTES,
+            5,
+            [8, 8, 1],
+            body,
+        )?;
         let grid = image_grid::grid_scale(v.p, input);
         let layer = if v.p.layer_bounds.is_empty() {
             image_grid::pixel_rect(input.rect, 1. / grid)

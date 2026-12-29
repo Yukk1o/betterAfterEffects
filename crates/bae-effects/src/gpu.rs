@@ -251,6 +251,20 @@ impl Runtime {
         all
     }
 
+    /// Limit generated variants per effect without evicting built-in kernels.
+    pub fn trim_variants(&self, key: &KernelKey, limit: usize) {
+        let mut kernels = self.kernels.lock();
+        if kernels.len() < limit || kernels.contains_key(key) {
+            return;
+        }
+        let mut matching = kernels.keys().filter(|k| k.owner == key.owner);
+        if let Some(old) = matching.next().cloned()
+            && matching.count() >= limit - 1
+        {
+            kernels.remove(&old);
+        }
+    }
+
     /// The kernel for `key`, built from `source` on first use.
     pub fn kernel(
         &self,

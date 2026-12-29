@@ -122,16 +122,46 @@ pub(crate) fn kernel_of(
     input_count: u32,
     workgroup: [u32; 3],
 ) -> Result<Arc<Kernel>, RenderError> {
+    kernel_with_body(
+        rt,
+        format,
+        label,
+        source,
+        entry,
+        uniform_size,
+        input_count,
+        workgroup,
+        None,
+    )
+}
+
+/// A generated body is also the exact cache discriminator. Uniform values
+/// never enter this key, so dragging a scalar reuses the pipeline.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn kernel_with_body(
+    rt: &Runtime,
+    format: wgpu::TextureFormat,
+    label: &'static str,
+    source: &[bae_gpu::Wgsl],
+    entry: &'static str,
+    uniform_size: u32,
+    input_count: u32,
+    workgroup: [u32; 3],
+    body: Option<Arc<str>>,
+) -> Result<Arc<Kernel>, RenderError> {
     let key = KernelKey {
         owner: Arc::from(label),
-        entry: Arc::from(entry),
+        entry: body.clone().unwrap_or_else(|| Arc::from(entry)),
         variant: gpu::format_key(format),
     };
+    if body.is_some() {
+        rt.trim_variants(&key, 64);
+    }
     rt.kernel(&key, || {
         let format_name = crate::blur::format_name(format)?;
         Ok(KernelSource {
             label,
-            wgsl: [
+            wgsl: ([
                 CHANNEL_MATH,
                 crate::common::STORED,
                 crate::wgsl!("../shaders/image_grid.wgsl"),
@@ -140,6 +170,7 @@ pub(crate) fn kernel_of(
             .chain(source)
             .map(|part| part.text())
             .collect::<String>()
+                + body.as_deref().unwrap_or_default())
             .replace("WORKING_FORMAT", format_name),
             entry,
             bindings: std::iter::once((0, Binding::Uniform(uniform_size)))
