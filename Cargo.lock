@@ -815,6 +815,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bae-graph-core"
+version = "0.1.0"
+source = "git+https://github.com/Yukk1o/BAE-Enhanced.git?rev=a06691876725e70dfc993520e511292abc2987f9#a06691876725e70dfc993520e511292abc2987f9"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bae-host"
 version = "0.2.5"
 dependencies = [
@@ -1004,6 +1013,7 @@ dependencies = [
 name = "bae-model"
 version = "0.2.5"
 dependencies = [
+ "bae-graph-core",
  "blake3",
  "flate2",
  "indexmap",

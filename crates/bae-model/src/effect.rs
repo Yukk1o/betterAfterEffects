@@ -13,6 +13,7 @@
 
 pub mod camera_tracks;
 pub mod exr;
+pub mod image_graph;
 pub mod stabilizer;
 use indexmap::IndexMap;
 use schemars::JsonSchema;

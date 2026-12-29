@@ -105,6 +105,7 @@ pub mod light_background;
 pub mod markers;
 pub mod matte;
 pub mod names;
+pub mod node_graph;
 pub mod orient;
 pub mod paint;
 pub mod path;

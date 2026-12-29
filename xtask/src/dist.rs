@@ -43,6 +43,7 @@ and is packaged with --for-trying-updates alone.
 /// open-source color themes the UI skins follow (MIT).
 const THIRD_PARTY_NOTICES: &[(&str, &str)] = &[
     ("tools/media/FFmpeg.txt", "FFmpeg.txt"),
+    ("assets/licenses/Kilonova.txt", "Kilonova.txt"),
     ("assets/icons/spectrum/LICENSE", "Spectrum-Icons/LICENSE"),
     (
         "assets/icons/spectrum/COPYRIGHT",
@@ -1141,6 +1142,7 @@ mod tests {
                 "Scripts/ScriptUI Panels/",
                 "ThirdPartyNotices/",
                 "ThirdPartyNotices/FFmpeg.txt",
+                "ThirdPartyNotices/Kilonova.txt",
                 "ThirdPartyNotices/OpenColorIO-Configs.txt",
                 "ThirdPartyNotices/Spectrum-Icons/",
                 "ThirdPartyNotices/Spectrum-Icons/COPYRIGHT",

@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 use crate::query;
 use crate::util::{child, composed_tree, create, ensure_unlocked, fail, insert, set, write_attr};
 
+mod graph;
+
 /// Name of a layer's effect folder.
 pub const EFFECTS_FOLDER: &str = "effects";
 
@@ -993,6 +995,7 @@ pub(crate) fn add_instance(
         Value::String(def.match_name.clone()),
     )?;
     set(tx, &path, "name", Value::String(display))?;
+    graph::initialize(tx, &path, &def.match_name)?;
     if let Some(plugin) = &def.plugin {
         set(tx, &path, "plugin:id", Value::String(plugin.id.clone()))?;
         set(
@@ -1222,8 +1225,9 @@ impl bae_model::Command for ResetEffects {
                     AttrSpec::with_value(Value::String("{}".into())),
                 )?;
             }
+            let defaults = graph::Defaults::read(tx.stage(), e, &layer, &match_name);
             for param in &def.params {
-                let Some(default) = instance_default(tx.stage(), &layer, param) else {
+                let Some(default) = defaults.value(tx.stage(), &layer, param) else {
                     continue;
                 };
                 let attr = param_attr(param.id);
@@ -1530,6 +1534,7 @@ pub fn effect_commands(defs: Arc<Registry<EffectDef>>) -> Vec<Arc<dyn DynCommand
 pub fn register_effect_commands(r: &mut CommandRegistry, defs: Arc<Registry<EffectDef>>) {
     let results = [
         r.register(ApplyEffect::new(defs.clone())),
+        r.register(graph::ApplyGraph(defs.clone())),
         r.register(crate::roto::Stroke(defs.clone())),
         r.register(ApplyPreset::new(defs.clone())),
         r.register(crate::tracker::ApplyTrack(defs.clone())),
