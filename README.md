@@ -1,4 +1,4 @@
-> **[BAE增强版](https://github.com/Yukk1o/BAE-Enhanced)** · [节点模板与构建说明](https://github.com/Yukk1o/BAE-Enhanced#readme)
+> **[BAE增强版](https://github.com/Yukk1o/BAE-Enhanced)** · [节点模板与构建说明](https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/desktop.md)
 >
 > 在「窗口 → 节点图」中选择模板并添加到图层。下方为上游项目介绍和下载入口，原版安装包不含节点编辑器。
 

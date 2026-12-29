@@ -1,4 +1,4 @@
-> **[BAE Enhanced](https://github.com/Yukk1o/BAE-Enhanced)** · [Templates and build instructions](https://github.com/Yukk1o/BAE-Enhanced#readme)
+> **[BAE Enhanced](https://github.com/Yukk1o/BAE-Enhanced)** · [Templates and build instructions](https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/desktop.md)
 >
 > Open Window → Node Graph, choose a template and add it to a layer. The upstream downloads below do not include the node editor.
 
