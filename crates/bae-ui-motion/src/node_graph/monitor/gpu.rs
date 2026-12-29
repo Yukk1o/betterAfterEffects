@@ -1,6 +1,6 @@
 //! One texture and one uniform buffer per open monitor. Only the shader worker
 //! can block on compilation. The UI thread publishes completed draws directly.
-use super::Preview;
+use super::{Preview, layer};
 use bae_gpu::viewport::{ViewportTextureId, ViewportTextureRegistry};
 use bae_gpu::{GpuContext, draws, wgpu};
 use std::sync::Arc;
@@ -21,7 +21,8 @@ pub(super) struct Gpu {
     slot: ViewportTextureId,
     layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
-    group: wgpu::BindGroup,
+    image_coords: Option<wgpu::Buffer>,
+    group: Option<wgpu::BindGroup>,
     job: Option<Job>,
     current: Option<(Arc<str>, Pipeline)>,
     view: Option<wgpu::TextureView>,
@@ -31,6 +32,7 @@ pub(super) struct Gpu {
 #[derive(PartialEq)]
 struct Frame {
     revision: u64,
+    layer: Option<u64>,
     size: [u32; 2],
     seconds: f32,
     stopped: u64,
@@ -43,35 +45,50 @@ impl Drop for Gpu {
 }
 
 impl Gpu {
-    pub(super) fn new(context: Arc<GpuContext>, registry: Arc<ViewportTextureRegistry>) -> Self {
+    pub(super) fn new(
+        context: Arc<GpuContext>,
+        registry: Arc<ViewportTextureRegistry>,
+        texture: bool,
+    ) -> Self {
         let device = context.device();
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some(NAME),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
+        let uniform = |binding, bytes| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: wgpu::BufferSize::new(bytes),
+            },
+            count: None,
+        };
+        let entries = [
+            uniform(0, Preview::UNIFORM_BYTES as u64),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
                 visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(Preview::UNIFORM_BYTES as u64),
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
                 },
                 count: None,
-            }],
-        });
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            },
+            uniform(2, 48),
+        ];
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(NAME),
-            size: Preview::UNIFORM_BYTES as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+            entries: &entries[..if texture { 3 } else { 1 }],
         });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(NAME),
-            layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniforms.as_entire_binding(),
-            }],
-        });
+        let buffer = |size| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(NAME),
+                size,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let uniforms = buffer(Preview::UNIFORM_BYTES as u64);
+        let image_coords = texture.then(|| buffer(48));
         let slot = registry.create(NAME);
         Self {
             context,
@@ -79,7 +96,8 @@ impl Gpu {
             slot,
             layout,
             uniforms,
-            group,
+            image_coords,
+            group: None,
             job: None,
             current: None,
             view: None,
@@ -89,6 +107,43 @@ impl Gpu {
 
     pub(super) fn handle(&self) -> Option<u64> {
         self.registry.display_handle(self.slot)
+    }
+
+    pub(super) fn textured(&self) -> bool {
+        self.image_coords.is_some()
+    }
+
+    fn bind(&self, source: Option<(&layer::Frame, u32)>) -> Result<wgpu::BindGroup, String> {
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: self.uniforms.as_entire_binding(),
+        }];
+        if let Some(buffer) = &self.image_coords {
+            let (frame, divisor) = source.ok_or("Missing layer frame")?;
+            let image = frame.image.as_ref().ok_or("Missing layer texture")?;
+            let data = frame.coords(image, divisor).map(f32::to_le_bytes);
+            self.context
+                .queue()
+                .write_buffer(buffer, 0, data.as_flattened());
+            entries.extend([
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&image.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: buffer.as_entire_binding(),
+                },
+            ]);
+        }
+        Ok(self
+            .context
+            .device()
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(NAME),
+                layout: &self.layout,
+                entries: &entries,
+            }))
     }
 
     // Keep at most one job in flight. The caller supplies the newest draft
@@ -146,9 +201,11 @@ impl Gpu {
         revision: u64,
         size: [u32; 2],
         seconds: f32,
+        source: Option<(&layer::Frame, u32)>,
     ) -> Result<bool, String> {
         let next = Frame {
             revision,
+            layer: source.map(|(f, _)| f.revision),
             size,
             seconds: if graph.timed { seconds } else { 0. },
             stopped: bae_gpu::stopped_submissions(),
@@ -165,6 +222,13 @@ impl Gpu {
         let device = self.context.device();
         let queue = self.context.queue();
         let resize = self.last.as_ref().is_none_or(|f| f.size != size);
+        let changed = self
+            .last
+            .as_ref()
+            .is_none_or(|f| f.layer != next.layer || f.stopped != next.stopped || resize);
+        if self.group.is_none() || (self.textured() && changed) {
+            self.group = Some(self.bind(source)?);
+        }
         if resize {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(NAME),
@@ -185,23 +249,43 @@ impl Gpu {
             self.view = Some(texture.create_view(&Default::default()));
         }
         let view = self.view.as_ref().unwrap();
-        let header = Preview::frame(size, next.seconds).map(f32::to_le_bytes);
+        let mut header = Preview::frame(size, next.seconds);
+        if let Some((frame, divisor)) = source {
+            header[4..6].fill(1. / divisor as f32);
+            header[6] = frame.seconds;
+            header[7] = frame.fps;
+            if changed || self.last.as_ref().is_none_or(|f| f.revision != revision) {
+                let data = frame.parameters(graph).map(|row| row.map(f32::to_le_bytes));
+                queue.write_buffer(&self.uniforms, 32, data.as_flattened().as_flattened());
+            }
+        }
+        let header = header.map(f32::to_le_bytes);
         queue.write_buffer(&self.uniforms, 0, header.as_flattened());
         if self
             .last
             .as_ref()
             .is_none_or(|f| f.revision != revision || f.stopped != next.stopped)
         {
-            let data: Vec<_> = graph
-                .values
+            let start = if source.is_some() { 6 } else { 0 };
+            let data: Vec<_> = graph.values[start..]
                 .iter()
                 .flatten()
                 .flat_map(|v| v.to_le_bytes())
                 .collect();
-            queue.write_buffer(&self.uniforms, 32, &data);
+            if !data.is_empty() {
+                queue.write_buffer(&self.uniforms, 32 + 16 * start as u64, &data);
+            }
         }
         let mut encoder = device.create_command_encoder(&Default::default());
-        draws::draw(&mut encoder, NAME, pipeline, &self.group, &[], view, size);
+        draws::draw(
+            &mut encoder,
+            NAME,
+            pipeline,
+            self.group.as_ref().unwrap(),
+            &[],
+            view,
+            size,
+        );
         queue.submit([encoder.finish()]);
         if resize {
             self.registry
@@ -220,6 +304,9 @@ impl Gpu {
 }
 
 #[cfg(test)]
+mod checkout;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use bae_model::effect::image_graph::{
@@ -235,7 +322,7 @@ mod tests {
         time: f32,
     ) -> Result<(), String> {
         let until = Instant::now() + Duration::from_secs(15);
-        while !gpu.draw(graph, rev, size, time)? {
+        while !gpu.draw(graph, rev, size, time, None)? {
             assert!(Instant::now() < until, "preview shader timed out");
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -254,7 +341,7 @@ mod tests {
             return;
         };
         let registry = Arc::new(ViewportTextureRegistry::new());
-        let mut gpu = Gpu::new(context, registry.clone());
+        let mut gpu = Gpu::new(context, registry.clone(), false);
         let slot = gpu.slot;
         let mut solid = preview(SOLID, None).unwrap();
         render(&mut gpu, &solid, 1, Preview::SIZE, 0.).unwrap();
@@ -265,7 +352,7 @@ mod tests {
         assert!(matches!(&before[..4], [51, 140, 229 | 230, 255]));
         let generation = registry.generation();
         solid.values[6] = [1., 0., 0., 0.5];
-        assert!(gpu.draw(&solid, 2, Preview::SIZE, 0.).unwrap());
+        assert!(gpu.draw(&solid, 2, Preview::SIZE, 0., None).unwrap());
         let red = pixels(&gpu);
         assert!(matches!(&red[..4], [127 | 128, 0, 0, 127 | 128]));
         assert_eq!(red[0], red[3]);
@@ -283,7 +370,7 @@ mod tests {
         render(&mut gpu, &animated, 5, [240, 135], 0.).unwrap();
         let first = pixels(&gpu);
         assert_eq!(first.len(), 240 * 135 * 4);
-        assert!(gpu.draw(&animated, 5, [240, 135], 0.6).unwrap());
+        assert!(gpu.draw(&animated, 5, [240, 135], 0.6, None).unwrap());
         assert_ne!(&first[..4], &pixels(&gpu)[..4]);
         drop(gpu);
         assert!(registry.get(slot).is_none());
@@ -294,7 +381,7 @@ mod tests {
         let Some(context) = bae_gpu::testing::shared_context() else {
             return;
         };
-        let mut gpu = Gpu::new(context, Arc::new(ViewportTextureRegistry::new()));
+        let mut gpu = Gpu::new(context, Arc::new(ViewportTextureRegistry::new()), false);
         for (index, bytes) in [PULSE_PORTS, PRISM_DIAL].into_iter().enumerate() {
             let rev = index as u64 * 3;
             let mask = preview(bytes, Some(("pulse", "amount"))).unwrap();

@@ -301,11 +301,10 @@ fn endpoints(rect: Rect, g: Gradient) -> [Pos2; 2] {
     [g.start, g.end].map(|uv| rect.min + Vec2::from(uv) * rect.size())
 }
 
-pub(super) fn handle_at(rect: Rect, z: f32, g: Gradient, pos: Pos2) -> Option<usize> {
+pub(super) fn handle_at(r: Rect, z: f32, g: Gradient, pos: Pos2) -> Option<usize> {
     if z < MIN_ZOOM {
         return None;
     }
-    let r = preview_rect(rect, z);
     endpoints(r, g)
         .into_iter()
         .enumerate()
@@ -314,8 +313,7 @@ pub(super) fn handle_at(rect: Rect, z: f32, g: Gradient, pos: Pos2) -> Option<us
         .map(|(index, _)| index)
 }
 
-pub(super) fn handles(p: &Painter, rect: Rect, z: f32, g: Gradient) {
-    let r = preview_rect(rect, z);
+pub(super) fn handles(p: &Painter, r: Rect, z: f32, g: Gradient) {
     let line = endpoints(r, g);
     let clipped = p.with_clip_rect(r);
     clipped.line_segment(line, Stroke::new(2.5, Color32::from_black_alpha(128)));
@@ -338,8 +336,7 @@ pub(super) fn handles(p: &Painter, rect: Rect, z: f32, g: Gradient) {
 pub(super) struct Preview(Option<(Gradient, bool, egui::TextureHandle)>);
 
 impl Preview {
-    pub(super) fn paint(&mut self, p: &Painter, rect: Rect, z: f32, g: Gradient, invert: bool) {
-        let rect = preview_rect(rect, z);
+    pub(super) fn paint(&mut self, p: &Painter, rect: Rect, g: Gradient, invert: bool) {
         if !p.clip_rect().intersects(rect) {
             return;
         }

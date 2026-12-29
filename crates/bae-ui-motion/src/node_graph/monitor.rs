@@ -7,6 +7,8 @@ use image_graph::{Operation, Preview};
 use std::{sync::Arc, time::Duration};
 
 mod gpu;
+mod layer;
+mod source;
 
 type Edit = Option<(usize, Operation)>;
 type Port = (String, String);
@@ -31,12 +33,15 @@ struct Cached {
     source: String,
     edit: Edit,
     target: Option<Port>,
+    live: bool,
     result: Result<Preview, String>,
 }
 
 #[derive(Default)]
 pub(super) struct Monitor {
     pub(super) prefs: Preferences,
+    source: source::Source,
+    prepared: bool,
     target: Target,
     branch: Stream,
     output: Stream,
@@ -47,7 +52,12 @@ pub(super) struct Monitor {
     last_tick: Option<f64>,
 }
 
-fn compile(graph: &Graph, edit: &Edit, target: &Option<Port>) -> Result<Preview, String> {
+fn compile(
+    graph: &Graph,
+    edit: &Edit,
+    target: &Option<Port>,
+    live: bool,
+) -> Result<Preview, String> {
     let draft;
     let bytes = if let Some((i, op)) = edit {
         let mut doc: serde_json::Value =
@@ -59,10 +69,12 @@ fn compile(graph: &Graph, edit: &Edit, target: &Option<Port>) -> Result<Preview,
     } else {
         graph.source.as_bytes()
     };
-    image_graph::preview(
-        bytes,
-        target.as_ref().map(|(id, key)| (id.as_str(), key.as_str())),
-    )
+    let target = target.as_ref().map(|(id, key)| (id.as_str(), key.as_str()));
+    if live {
+        Preview::for_layer(bytes, target)
+    } else {
+        image_graph::preview(bytes, target)
+    }
 }
 
 fn ports<'a>(graph: &'a Graph, edit: &'a Edit, i: usize) -> impl Iterator<Item = &'a str> {
@@ -86,29 +98,35 @@ struct Stream {
 }
 
 impl Stream {
-    fn refresh(&mut self, graph: &Graph, edit: Edit, target: Option<Port>) {
-        if self
-            .cache
-            .as_ref()
-            .is_some_and(|c| c.source == graph.source && c.edit == edit && c.target == target)
-        {
+    fn refresh(&mut self, graph: &Graph, edit: Edit, target: Option<Port>, live: bool) {
+        if self.cache.as_ref().is_some_and(|c| {
+            c.source == graph.source && c.edit == edit && c.target == target && c.live == live
+        }) {
             return;
         }
-        let result = compile(graph, &edit, &target);
+        let result = compile(graph, &edit, &target, live);
         self.cache = Some(Cached {
             source: graph.source.clone(),
             edit,
             target,
+            live,
             result,
         });
         self.revision += 1;
     }
 
+    fn sampled(&self) -> bool {
+        self.cache
+            .as_ref()
+            .is_some_and(|c| c.result.as_ref().is_ok_and(|p| p.sampled))
+    }
+
     fn render(
         &mut self,
         cx: &PanelContext<'_>,
-        size: [u32; 2],
+        divisor: u32,
         seconds: f32,
+        source: &source::Source,
     ) -> Result<bool, String> {
         let context = cx.resources.get::<Arc<GpuContext>>();
         let registry = cx.resources.get::<Arc<ViewportTextureRegistry>>();
@@ -117,11 +135,6 @@ impl Stream {
             self.gpu = None;
             return Err(tr("GPU preview unavailable").into());
         };
-        if self.gpu.as_ref().is_none_or(|g| {
-            !Arc::ptr_eq(context, &g.context) || !Arc::ptr_eq(registry, &g.registry)
-        }) {
-            self.gpu = Some(Gpu::new(context.clone(), registry.clone()));
-        }
         let graph = self
             .cache
             .as_ref()
@@ -129,10 +142,30 @@ impl Stream {
             .result
             .as_ref()
             .map_err(Clone::clone)?;
+        let texture = source.live() && graph.sampled;
+        if self.gpu.as_ref().is_none_or(|g| {
+            !Arc::ptr_eq(context, &g.context)
+                || !Arc::ptr_eq(registry, &g.registry)
+                || g.textured() != texture
+        }) {
+            self.gpu = Some(Gpu::new(context.clone(), registry.clone(), texture));
+        }
+        let layer = if source.live() {
+            if let Some(e) = &source.error {
+                return Err(e.clone());
+            }
+            let Some(frame) = source.frame().filter(|f| !texture || f.image.is_some()) else {
+                return Ok(false);
+            };
+            Some((frame, divisor))
+        } else {
+            None
+        };
+        let size = source.size(divisor);
         self.gpu
             .as_mut()
             .unwrap()
-            .draw(graph, self.revision, size, seconds)
+            .draw(graph, self.revision, size, seconds, layer)
     }
 }
 
@@ -163,17 +196,18 @@ impl Monitor {
         let already_drawn = std::mem::take(&mut self.full_output);
         if already_drawn
             || !graph.editable()
-            || graph
-                .plan
-                .is_some_and(|p| p.gradient.is_some() && !p.general)
+            || !self.source.live()
+                && graph
+                    .plan
+                    .is_some_and(|p| p.gradient.is_some() && !p.general)
         {
             return;
         }
-        let edit = draft.and_then(|d| d.preview_edit(graph));
-        self.output.refresh(graph, edit, None);
-        let status = self
-            .output
-            .render(cx, Preview::SIZE.map(|n| n / 4), self.seconds);
+        if !self.prepared {
+            let edit = draft.and_then(|d| d.preview_edit(graph));
+            self.prepare(ui, cx, graph, edit, None, 4);
+        }
+        let status = self.output.render(cx, 4, self.seconds, &self.source);
         self.output_error = status.is_err();
         if let Ok(ready) = status
             && (!ready || self.output_handle().is_none())
@@ -292,7 +326,7 @@ impl Monitor {
                 .selected_text(choices[self.prefs.scale as usize])
                 .show_ui(ui, |ui| {
                     for (scale, name) in choices.into_iter().enumerate() {
-                        let [w, h] = Preview::SIZE.map(|n| n >> scale);
+                        let [w, h] = self.source.size(1 << scale);
                         ui.selectable_value(
                             &mut self.prefs.scale,
                             scale as u32,
@@ -302,54 +336,6 @@ impl Monitor {
                 })
                 .response
                 .on_hover_text(tr("Preview resolution"));
-        });
-    }
-
-    fn timeline(&mut self, ui: &mut Ui, timed: bool) {
-        let now = ui.input(|i| i.time);
-        if timed && self.playing {
-            self.last_tick = Some(now);
-            ui.ctx()
-                .request_repaint_after(Duration::from_secs_f32(1. / Preview::FPS));
-        } else {
-            self.last_tick = None;
-        }
-        ui.horizontal(|ui| {
-            let active = self.playing && timed;
-            let (icon, tip) = if active {
-                (Icon::Pause, "Pause preview")
-            } else {
-                (Icon::Play, "Play preview")
-            };
-            if ui
-                .add_enabled_ui(timed, |ui| icons::button(ui, icon, 20., active))
-                .inner
-                .on_hover_text(tr(tip))
-                .clicked()
-            {
-                self.playing = !self.playing;
-                self.last_tick = None;
-                ui.ctx().request_repaint();
-            }
-            let (track, response) = ui.allocate_exact_size(
-                vec2((ui.available_width() - 57.).max(20.), 20.),
-                Sense::click_and_drag(),
-            );
-            if let Some(pos) = response.interact_pointer_pos() {
-                self.seconds = ((pos.x - track.left()) / track.width()).clamp(0., 1.) * 10.;
-                self.playing = false;
-                ui.ctx().request_repaint();
-            }
-            response.on_hover_text(tr("Scrub time"));
-            let x = track.left() + track.width() * self.seconds / 10.;
-            let y = track.center().y;
-            ui.painter()
-                .hline(track.x_range(), y, Stroke::new(2., color::DIVIDER));
-            ui.painter()
-                .hline(track.left()..=x, y, Stroke::new(2., color::ACCENT));
-            ui.painter()
-                .circle_filled(pos2(x, y), 3.5, color::ACCENT_HOVER);
-            ui.monospace(format!("{:.2}s", self.seconds));
         });
     }
 
@@ -370,6 +356,7 @@ impl Monitor {
             ui.separator();
             return;
         }
+        self.source_menu(ui, cx);
         let target = self.resolve(graph, selected, &edit);
         if self.playing
             && let Some(previous) = self.last_tick
@@ -378,14 +365,12 @@ impl Monitor {
             self.seconds = (self.seconds + elapsed.clamp(0., 0.25) as f32) % 10.;
         }
         self.full_output = target.is_none();
-        let stream = if self.full_output {
-            &mut self.output
-        } else {
-            &mut self.branch
-        };
-        stream.refresh(graph, edit, target);
+        let divisor = 1 << self.prefs.scale;
+        self.prepare(ui, cx, graph, edit, target, divisor);
+        let size = self.source.size(divisor);
         let w = ui.available_width();
-        let max = (w * 9. / 16.).min((ui.available_height() - 148.).max(56.));
+        let max =
+            (w * size[1] as f32 / size[0] as f32).min((ui.available_height() - 148.).max(56.));
         // Leave room for parameter rows on short docks. An explicit drag
         // can still use the entire width of the inspector.
         let h = self
@@ -394,9 +379,13 @@ impl Monitor {
             .unwrap_or(ui.available_height() * 0.38)
             .clamp(56_f32.min(max), max);
         let (area, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-        let rect = Rect::from_center_size(area.center(), vec2(h * 16. / 9., h));
-        let size = Preview::SIZE.map(|n| n >> self.prefs.scale);
-        let status = stream.render(cx, size, self.seconds);
+        let rect = self.fit(area);
+        let stream = if self.full_output {
+            &mut self.output
+        } else {
+            &mut self.branch
+        };
+        let status = stream.render(cx, divisor, self.seconds, &self.source);
         if self.full_output {
             self.output_error = status.is_err();
         }
@@ -419,13 +408,26 @@ impl Monitor {
         }
         let message = if status.is_err() && handle.is_some() {
             Some(tr("Last valid frame"))
+        } else if let Some(e) = &self.source.error {
+            Some(if e.chars().count() > 42 {
+                tr("Layer preview unavailable")
+            } else {
+                e
+            })
         } else if status.is_err() && graph.is_none() {
             Some(tr("Check the selected output and its inputs"))
         } else if status.is_err() {
             Some(tr("GPU preview unavailable"))
+        } else if self.source.waiting
+            && (handle.is_none() || !crate::common::session(cx.resources).lock().is_playing())
+        {
+            Some(tr("Reading layer…"))
         } else if waiting {
             Some(tr("Compiling preview…"))
-        } else if graph.is_some_and(|g| g.sampled) {
+        } else if !self.source.live()
+            && graph.is_some_and(|g| g.sampled)
+            && self.source.candidate.is_none()
+        {
             Some(tr("Sample input"))
         } else {
             None
@@ -448,12 +450,20 @@ impl Monitor {
                 .galley(badge.min + vec2(6., 3.), galley, color::TEXT);
         }
         let running = status == Ok(true) && graph.is_some_and(|g| g.timed);
-        resp.on_hover_text(
-            status
-                .err()
-                .unwrap_or_else(|| format!("{} × {}   ·   {} fps", size[0], size[1], Preview::FPS)),
-        );
-        self.timeline(ui, running);
+        resp.on_hover_text(status.err().unwrap_or_else(|| {
+            if let Some(frame) = self.source.frame() {
+                format!(
+                    "{} × {}   ·   {} {:.3}s",
+                    size[0],
+                    size[1],
+                    tr("Layer time"),
+                    frame.seconds
+                )
+            } else {
+                format!("{} × {}   ·   {} fps", size[0], size[1], Preview::FPS)
+            }
+        }));
+        self.timeline(ui, cx, running);
         let (grip, drag) = ui.allocate_exact_size(vec2(w, 7.), Sense::click_and_drag());
         let drag = drag
             .on_hover_cursor(egui::CursorIcon::ResizeVertical)
@@ -503,8 +513,10 @@ mod tests {
         assert_eq!(target.as_ref().unwrap().1, "color");
         monitor
             .branch
-            .refresh(&panel.graph, edit.clone(), target.clone());
-        monitor.branch.refresh(&panel.graph, edit, target.clone());
+            .refresh(&panel.graph, edit.clone(), target.clone(), false);
+        monitor
+            .branch
+            .refresh(&panel.graph, edit, target.clone(), false);
         assert_eq!(monitor.branch.revision, 1);
         let live = monitor
             .branch

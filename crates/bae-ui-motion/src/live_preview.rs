@@ -288,8 +288,15 @@ fn worker(gpu: Arc<GpuContext>, shared: Arc<Shared>) {
             }
         };
         let took = std::time::Instant::now();
-        if !prepare(&mut engine, &mut scene, &job.scene, &shared) {
-            continue;
+        match prepare(&mut engine, &mut scene, &job.scene) {
+            None => continue,
+            Some(Prepared::Current) => {}
+            Some(Prepared::Updated) => {
+                shared.updated.fetch_add(1, Ordering::Relaxed);
+            }
+            Some(Prepared::Restored) => {
+                shared.restored.fetch_add(1, Ordering::Relaxed);
+            }
         }
         let prepared = took.elapsed();
         let stage = scene.as_ref().unwrap().1.clone();
@@ -450,17 +457,22 @@ fn worker(gpu: Arc<GpuContext>, shared: Arc<Shared>) {
     }
 }
 
-/// Brings `scene` (the project version restored and the scene it was
-/// restored for) to `new`; `false` if the project cannot be restored.
-fn prepare(
+pub(crate) enum Prepared {
+    Current,
+    Updated,
+    Restored,
+}
+
+/// Brings a preview worker's project, providers and evaluator to `new`.
+/// Returns `None` if the project cannot be restored.
+pub(crate) fn prepare(
     engine: &mut RenderEngine,
     scene: &mut Option<(Arc<LiveScene>, Arc<Stage>)>,
     new: &Arc<LiveScene>,
-    shared: &Shared,
-) -> bool {
+) -> Option<Prepared> {
     let changed = engine.sync_files(&new.files);
     if !changed && scene.as_ref().is_some_and(|(s, _)| s.key == new.key) {
-        return true;
+        return Some(Prepared::Current);
     }
     // The same sources and effects: compiled comps stay but what the edit
     // touched.
@@ -482,18 +494,14 @@ fn prepare(
                 "live preview: project updated in {:.0} ms",
                 started.elapsed().as_secs_f64() * 1e3
             );
-            shared.updated.fetch_add(1, Ordering::Relaxed);
             (stage, Some(events))
         }
         _ => {
-            let Ok(stage) = new.snapshot.restore() else {
-                return false;
-            };
+            let stage = new.snapshot.restore().ok()?;
             tracing::debug!(
                 "live preview: project restored in {:.0} ms",
                 started.elapsed().as_secs_f64() * 1e3
             );
-            shared.restored.fetch_add(1, Ordering::Relaxed);
             (Arc::new(stage), None)
         }
     };
@@ -508,6 +516,11 @@ fn prepare(
     if let Some(effects) = &new.effects {
         engine.renderer.sync_effects(&effects.0);
     }
+    let result = if events.is_some() {
+        Prepared::Updated
+    } else {
+        Prepared::Restored
+    };
     match events {
         Some(events) if same_inputs => {
             for event in &events {
@@ -517,7 +530,7 @@ fn prepare(
         _ => engine.anim.clear_compiled(),
     }
     *scene = Some((new.clone(), stage));
-    true
+    Some(result)
 }
 
 /// `rc` seen through `camera` (a 3D view other than Active Camera; the

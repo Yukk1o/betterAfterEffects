@@ -133,7 +133,7 @@ fn insertion_target(
     best
 }
 
-fn hit(graph: &Graph, cards: &[Card], z: f32, pos: Pos2) -> Hit {
+fn hit(graph: &Graph, monitor: &monitor::Monitor, cards: &[Card], z: f32, pos: Pos2) -> Hit {
     let radius = (ROW * z * 0.5).clamp(5.0, 10.0);
     for (i, &card) in cards.iter().enumerate().rev() {
         let rect = card.rect;
@@ -158,8 +158,11 @@ fn hit(graph: &Graph, cards: &[Card], z: f32, pos: Pos2) -> Hit {
                 return Hit::Node(i);
             }
             if graph.nodes[i].operation.kind == "color_output"
-                && let Some(g) = graph.plan.filter(|p| !p.general).and_then(|p| p.gradient)
-                && let Some(index) = gradient::handle_at(rect, z, g, pos)
+                && let Some(g) = graph
+                    .plan
+                    .filter(|p| !p.general && monitor.editable_handles(*p))
+                    .and_then(|p| p.gradient)
+                && let Some(index) = gradient::handle_at(monitor.gradient_area(rect, z), z, g, pos)
             {
                 return Hit::Handle(i, index);
             }
@@ -262,7 +265,9 @@ impl GraphPanel {
             .collect();
         let mut hovered = pointer
             .filter(|&pos| area.contains(pos) && canvas.contains_pointer())
-            .map_or(Hit::Background, |p| hit(&self.graph, &cards, z, p));
+            .map_or(Hit::Background, |p| {
+                hit(&self.graph, &self.monitor, &cards, z, p)
+            });
         let extend = ui.input(|i| i.modifiers.shift || i.modifiers.command || i.modifiers.ctrl);
         if canvas.clicked() {
             match hovered {
@@ -357,7 +362,7 @@ impl GraphPanel {
         }
         if canvas.drag_started_by(Primary)
             && let Some(start) = ui.input(|i| i.pointer.press_origin())
-            && let target = hit(&self.graph, &cards, z, start)
+            && let target = hit(&self.graph, &self.monitor, &cards, z, start)
             && !matches!(target, Hit::Control(_) | Hit::Fold(_))
         {
             self.drag = Some(match target {
@@ -402,7 +407,8 @@ impl GraphPanel {
                         } else {
                             &mut next.end
                         };
-                        let delta = (pos - start) / gradient::preview_rect(cards[i].rect, z).size();
+                        let delta =
+                            (pos - start) / self.monitor.gradient_area(cards[i].rect, z).size();
                         *point = (Vec2::from(*point) + delta)
                             .clamp(Vec2::ZERO, Vec2::splat(1.0))
                             .into();
@@ -659,10 +665,11 @@ impl GraphPanel {
                         changed = Some((i, g, next));
                     }
                 }
-                ("color_output", Some(g)) => {
+                ("color_output", Some(g)) if !self.monitor.live() || preview_override.is_some() => {
                     let g = preview_override.unwrap_or(g);
+                    let area = self.monitor.gradient_area(rect, z);
                     self.preview
-                        .paint(&painter, rect, z, g, plan.is_some_and(|p| p.invert));
+                        .paint(&painter, area, g, plan.is_some_and(|p| p.invert));
                     if self.graph.plan.is_some()
                         && z >= gradient::MIN_ZOOM
                         && (hot
@@ -670,22 +677,32 @@ impl GraphPanel {
                             || matches!(hovered, Hit::Handle(..))
                             || preview_override.is_some())
                     {
-                        gradient::handles(&painter, rect, z, g);
+                        gradient::handles(&painter, area, z, g);
                     }
                 }
                 ("gradient", None) if self.draft.cards.contains_key(&i) => {
                     paint::gradient_detail(&painter, rect, z, self.draft.cards[&i], false);
                 }
-                ("color_output", None) => {
+                ("color_output", _) => {
                     let area = gradient::preview_rect(rect, z);
                     if let Some(handle) = self.monitor.output_handle() {
-                        let size = vec2(area.width(), area.width() * 9. / 16.);
+                        let image = self.monitor.fit(area);
                         painter.image(
                             egui::TextureId::User(handle),
-                            Rect::from_center_size(area.center(), size),
+                            image,
                             Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                             Color32::WHITE,
                         );
+                        if let Some(g) = gradient
+                            && self
+                                .graph
+                                .plan
+                                .is_some_and(|p| self.monitor.editable_handles(p))
+                            && z >= gradient::MIN_ZOOM
+                            && (hot || self.inspector || matches!(hovered, Hit::Handle(..)))
+                        {
+                            gradient::handles(&painter, image, z, g);
+                        }
                         if self.monitor.output_error {
                             let badge = Rect::from_min_size(
                                 area.left_bottom() - vec2(0., 20. * z),

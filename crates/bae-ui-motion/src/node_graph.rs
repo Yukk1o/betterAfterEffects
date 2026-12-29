@@ -35,6 +35,24 @@ const ZH: &[(&str, &str)] = &[
     ("Preview resolution", "预览分辨率"),
     ("Full", "完整"),
     ("Sample input", "示例输入"),
+    ("Layer input", "图层输入"),
+    ("Before effect", "效果之前"),
+    ("After masks and effects", "蒙版与所有效果之后"),
+    ("Layer time", "图层时间"),
+    ("Independent preview clock", "独立预览时间"),
+    ("Reading layer…", "正在读取图层…"),
+    ("Layer preview unavailable", "图层预览不可用"),
+    ("Layer unavailable", "图层不可用"),
+    ("Outside layer duration", "当前时间超出图层范围"),
+    ("Layer effect unavailable", "图层效果不可用"),
+    ("Layer has no image", "图层没有可用画面"),
+    ("Layer preview timed out", "读取图层超时"),
+    ("Layer preview stopped", "图层预览已停止"),
+    ("Choose a smaller preview resolution", "请降低预览分辨率"),
+    ("Unlinked", "已解除绑定"),
+    ("Play composition", "播放合成"),
+    ("Pause composition", "暂停合成"),
+    ("Scrub composition time", "拖动调整合成时间"),
     ("Play preview", "播放预览"),
     ("Pause preview", "暂停预览"),
     ("Scrub time", "拖动查看时间"),
@@ -571,6 +589,7 @@ impl GraphPanel {
     }
 
     fn actions(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
+        self.monitor.begin(cx);
         let layers = crate::effects::selected_layers(cx);
         let [layer] = layers.as_slice() else {
             self.idle_status(ui);
@@ -600,6 +619,7 @@ impl GraphPanel {
             [] if graphs.len() == 1 => graphs.first(),
             _ => None,
         };
+        self.monitor.offer(cx, layer, target);
         let layer_name = bae_motion::query::display_name_of(cx.stage, layer);
         let effect_name = target.map(|path| bae_motion::query::display_name_of(cx.stage, path));
         let hint = if target.is_none() && !graphs.is_empty() {
@@ -631,15 +651,25 @@ impl GraphPanel {
             None => Graph::parse(EXAMPLE),
             _ => Err(GraphError::Format),
         };
+        let loaded = source.is_ok();
         self.load(source, cx);
+        if loaded {
+            self.monitor.attach(cx, path);
+            self.inspector = self.graph.editable();
+        }
     }
 
-    fn apply(&self, cx: &mut PanelContext<'_>, layer: &PrimPath, effect: Option<&PrimPath>) {
-        if effect.is_none() {
+    fn apply(&mut self, cx: &mut PanelContext<'_>, layer: &PrimPath, effect: Option<&PrimPath>) {
+        if let Some(path) = effect {
+            self.monitor.attach(cx, path);
+        } else {
+            let before = bae_motion::effect::effects_of(cx.stage, layer);
+            self.monitor
+                .after_add(cx, layer, &before, &self.graph.source);
             crate::common::session(cx.resources).lock().expect(
                 crate::session::Pending::NewEffects {
                     layers: vec![layer.clone()],
-                    before: bae_motion::effect::effects_of(cx.stage, layer),
+                    before,
                 },
             );
         }
