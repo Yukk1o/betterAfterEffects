@@ -15,7 +15,9 @@ use std::collections::HashMap;
 
 use crate::common;
 
-const NODE: egui::Vec2 = vec2(150.0, 24.0);
+pub(crate) const CANVAS_BG: Color32 = Color32::from_gray(35);
+pub(crate) const NODE_HEIGHT: f32 = 24.0;
+const NODE: egui::Vec2 = vec2(150.0, NODE_HEIGHT);
 const GAP: egui::Vec2 = vec2(60.0, 10.0);
 /// Nested comps deeper than this are not expanded.
 const MAX_DEPTH: usize = 8;
@@ -567,7 +569,7 @@ impl Panel for FlowchartPanel {
         let full = ui.available_rect_before_wrap();
         let canvas = ui.allocate_rect(full, Sense::click_and_drag());
         let p = ui.painter_at(full);
-        p.rect_filled(full, 0.0, Color32::from_gray(35));
+        p.rect_filled(full, 0.0, CANVAS_BG);
         let session = common::session(cx.resources);
         let (active, mut root) = {
             let s = session.lock();

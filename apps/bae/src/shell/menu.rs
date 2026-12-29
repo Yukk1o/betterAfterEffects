@@ -280,6 +280,11 @@ pub fn extra_items() -> Vec<(&'static str, MenuItemSpec)> {
             panel("collaborators", "Collaborators", 4),
         ),
         (
+            "shell.window.node_graph",
+            // Upstream uses slot 7 for the plug-in market.
+            panel("node_graph", "Node Graph", 8),
+        ),
+        (
             "shell.window.agent_activity",
             panel("agent_activity", "Agent Activity", 2),
         ),
@@ -1626,7 +1631,8 @@ mod tests {
         assert_eq!(chord("shell.file.close_project"), None);
         assert_eq!(chord("shell.file.save").as_deref(), Some("Cmd+S"));
         assert_eq!(chord("shell.file.save_as").as_deref(), Some("Cmd+Shift+S"));
-        let window = titles(menu("Window"));
+        let mut window = titles(menu("Window"));
+        assert_eq!(window.pop().as_deref(), Some("Node Graph"));
         assert_eq!(
             window[window.len() - 7..],
             [

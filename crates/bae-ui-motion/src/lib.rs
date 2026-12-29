@@ -64,6 +64,7 @@ mod media_browser;
 mod media_library;
 pub mod menus;
 mod model_layers;
+mod node_graph;
 pub mod origin;
 mod pace_log;
 mod packed;
@@ -171,6 +172,7 @@ const MODULES: &[fn(&mut AppBuilder)] = &[
     scopes::register,
     media_browser::register,
     flowchart::register,
+    node_graph::register,
     footage_panel::register,
     progress_metadata::register,
     paint_panels::register,

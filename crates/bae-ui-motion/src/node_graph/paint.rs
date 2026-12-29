@@ -1,0 +1,275 @@
+//! Flowchart-style node headers and inline image controls.
+use super::*;
+use bae_ui::icons::{self, Icon};
+use egui::Painter;
+
+pub(super) const UV: Color32 = Color32::from_rgb(94, 207, 179);
+pub(super) const IMAGE: Color32 = Color32::from_rgb(178, 155, 246);
+pub(super) const COLOR: Color32 = Color32::from_rgb(249, 185, 106);
+
+pub(super) fn body(z: f32) -> egui::FontId {
+    theme::font((theme::metrics::FONT_SIZE * z).clamp(9.5, 17.0))
+}
+
+// Keep the grid anchored to graph coordinates. At each change of level the
+// even rows and columns become the next grid, without a jump in density.
+fn grid_spacing(z: f32) -> f32 {
+    let mut step = 24.0 * z.clamp(0.001, 3.0);
+    while step < 16.0 {
+        step *= 2.0;
+    }
+    while step >= 32.0 {
+        step *= 0.5;
+    }
+    step
+}
+
+pub(super) fn grid(p: &Painter, area: Rect, origin: Pos2, z: f32) {
+    let step = grid_spacing(z);
+    let minor = color::ROW.gamma_multiply(((step - 16.0) / 8.0).clamp(0.0, 1.0));
+    let pixels = p.ctx().pixels_per_point();
+    let side = (1.75 * pixels).round().max(1.0);
+    let start = |offset: f32| (offset - side * 0.5 / pixels).rem_euclid(2.0 * step);
+    let first = area.min + vec2(start(origin.x - area.left()), start(origin.y - area.top()));
+    let size = Vec2::splat(side / pixels);
+    let mut dots = egui::Mesh::default();
+    for row in -2..=(area.height() / step).ceil() as i32 {
+        let y = ((first.y + row as f32 * step) * pixels).round() / pixels;
+        for col in -2..=(area.width() / step).ceil() as i32 {
+            let x = ((first.x + col as f32 * step) * pixels).round() / pixels;
+            let ink = if row % 2 == 0 && col % 2 == 0 {
+                color::ROW
+            } else {
+                minor
+            };
+            dots.add_colored_rect(Rect::from_min_size(pos2(x, y), size), ink);
+        }
+    }
+    p.add(dots);
+}
+
+pub(super) fn sample(g: Gradient, t: f32, invert: bool) -> Color32 {
+    let w = t.powf(g.falloff.clamp(0.001, 1000.0));
+    let channel = |k: usize| {
+        let c = g.a[k] + (g.b[k] - g.a[k]) * w;
+        let c = if invert && k < 3 { 1.0 - c } else { c };
+        (c * 255.0).round() as u8
+    };
+    Color32::from_rgba_unmultiplied(channel(0), channel(1), channel(2), channel(3))
+}
+
+pub(super) fn ramp(p: &Painter, rect: Rect, g: Gradient) {
+    // This is the editable color ramp, independent of its mapping in UV space.
+    let mut mesh = theme::true_color_mesh(p.ctx());
+    let steps = 32;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let c = sample(g, t, false);
+        for y in [rect.top(), rect.bottom()] {
+            mesh.vertices.push(theme::true_color_vertex(
+                pos2(rect.left() + rect.width() * t, y),
+                c,
+            ));
+        }
+        let j = i * 2;
+        if i > 0 {
+            mesh.add_triangle(j - 2, j - 1, j);
+            mesh.add_triangle(j - 1, j, j + 1);
+        }
+    }
+    p.rect_filled(rect, 0.0, color::FIELD);
+    p.add(mesh);
+}
+
+pub(super) fn symbol(p: &Painter, kind: &str, center: Pos2, size: f32, hue: Color32) {
+    let frame = Rect::from_center_size(center, Vec2::splat(size));
+    let stroke = Stroke::new((size * 0.09).max(1.0), hue);
+    match kind {
+        "uv" | "uv_mapping" => {
+            p.rect_stroke(frame, 2.0, stroke, StrokeKind::Inside);
+            p.hline(frame.x_range(), center.y, stroke);
+            p.vline(center.x, frame.y_range(), stroke);
+        }
+        "color_math" => {
+            p.circle_stroke(center, size * 0.48, stroke);
+            let points = (0..=12)
+                .map(|i| {
+                    center
+                        + Vec2::angled(std::f32::consts::PI * (i as f32 / 12.0 - 0.5)) * size * 0.47
+                })
+                .collect();
+            p.add(egui::Shape::convex_polygon(points, hue, Stroke::NONE));
+        }
+        "gradient" => {
+            for i in 0..5 {
+                let x = frame.left() + size * (i as f32 + 0.5) / 5.0;
+                p.vline(
+                    x,
+                    frame.y_range(),
+                    Stroke::new(size * 0.155, hue.gamma_multiply(0.24 + i as f32 * 0.19)),
+                );
+            }
+        }
+        _ => icons::paint(
+            p,
+            frame,
+            match kind {
+                "sample_image" | "sample_image:pixels" => Icon::Eyedropper,
+                "color_output" => Icon::LineMonitor,
+                "image" => Icon::Picture,
+                _ => Icon::Flowchart,
+            },
+            hue,
+        ),
+    }
+}
+
+pub(super) fn card(
+    p: &Painter,
+    node: &Node,
+    card: Card,
+    z: f32,
+    title: &str,
+    selected: bool,
+    hovered: bool,
+) {
+    let rect = card.rect;
+    let kind = node.operation.kind.as_str();
+    let radius = 3;
+    let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER * z));
+    if !card.folded {
+        p.rect_filled(rect, radius, color::ROW);
+    }
+    let corners = egui::CornerRadius {
+        nw: radius,
+        ne: radius,
+        sw: if card.folded { radius } else { 0 },
+        se: if card.folded { radius } else { 0 },
+    };
+    p.rect_filled(
+        if card.folded { rect } else { header },
+        corners,
+        if hovered {
+            color::FIELD_HOVER
+        } else {
+            color::FIELD
+        },
+    );
+    let edge = if selected {
+        color::ACCENT
+    } else if theme::accessible_contrast() {
+        theme::field_border()
+    } else if hovered {
+        color::UNDERLINE
+    } else {
+        color::TAB_SEPARATOR
+    };
+    p.rect_stroke(rect, radius, Stroke::new(1.0, edge), StrokeKind::Inside);
+    if z < 0.29 {
+        return;
+    }
+    let symbol_size = (14.0 * z).clamp(8.0, 22.0);
+    let center = pos2(rect.left() + 9.0 * z + symbol_size * 0.5, header.center().y);
+    let text_x = if z >= 0.44 {
+        symbol(p, kind, center, symbol_size, color::ICON);
+        center.x + symbol_size * 0.5 + 8.0 * z
+    } else {
+        header.left() + 4.0
+    };
+    let toggle = card.toggle(z);
+    if z >= 0.44 {
+        icons::paint(
+            p,
+            Rect::from_center_size(toggle.center(), Vec2::splat((12.0 * z).clamp(8.0, 19.0))),
+            if card.folded {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            },
+            if hovered {
+                color::TEXT_STRONG
+            } else {
+                color::ICON
+            },
+        );
+    }
+    let mut clip = header.shrink(1.0);
+    clip.max.x = toggle.left();
+    p.with_clip_rect(clip).text(
+        pos2(text_x, center.y),
+        Align2::LEFT_CENTER,
+        title,
+        body(z),
+        color::TEXT,
+    );
+}
+
+pub(super) fn gradient_detail(p: &Painter, rect: Rect, z: f32, gradient: Gradient, editable: bool) {
+    let pad = 13.0 * z;
+    let strip = Rect::from_min_max(
+        pos2(
+            rect.left() + pad,
+            rect.top() + (DETAIL_TOP + if z >= 0.61 { 30.0 } else { 5.0 }) * z,
+        ),
+        pos2(rect.right() - pad, rect.bottom() - 11.0 * z),
+    );
+    ramp(p, strip, gradient);
+    if z >= 0.61 {
+        let center = pos2(strip.left(), strip.top() - 12.0 * z);
+        p.text(
+            center,
+            Align2::LEFT_CENTER,
+            tr(match gradient.mode {
+                Mode::Linear => "Linear gradient",
+                Mode::Radial => "Radial gradient",
+                Mode::Conic => "Conic gradient",
+            }),
+            body(z),
+            color::TEXT,
+        );
+        icons::paint(
+            p,
+            Rect::from_center_size(
+                pos2(strip.right() - 6.0 * z, center.y),
+                Vec2::splat(12.0 * z),
+            ),
+            if editable {
+                Icon::Settings
+            } else {
+                Icon::Flowchart
+            },
+            color::ICON,
+        );
+    }
+}
+
+pub(super) fn disconnected(p: &Painter, rect: Rect, z: f32) {
+    let body = Rect::from_min_max(
+        rect.min + vec2(13.0, DETAIL_TOP + 2.0) * z,
+        rect.max - Vec2::splat(12.0 * z),
+    );
+    p.rect_filled(body, 3.0, color::FIELD_HOVER);
+    icons::paint(
+        p,
+        Rect::from_center_size(body.center(), Vec2::splat(22.0 * z)),
+        Icon::Flowchart,
+        color::ICON,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_keeps_every_other_dot_at_zoom_transitions() {
+        assert_eq!(grid_spacing(1.0), 24.0);
+        for scale in [0.001, 0.125, 0.55, 0.75, 1.0, 1.12, 1.5, 3.0] {
+            let step = grid_spacing(scale);
+            assert!((16.0..32.0).contains(&step));
+            if scale <= 1.5 {
+                assert_eq!(step, grid_spacing(scale * 2.0));
+            }
+        }
+    }
+}

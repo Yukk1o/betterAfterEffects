@@ -631,6 +631,7 @@ pub struct Session {
     /// Effects selected in Effect Controls: the viewer draws their point
     /// controls (AE).
     pub selected_effects: Vec<PrimPath>,
+    pub(crate) edit_image_graph: Option<PrimPath>,
     /// Where Shift-click ranges start (the last plain click on an effect).
     effect_anchor: Option<PrimPath>,
     /// The last effect clicked plainly or with Shift (the anchor after a
@@ -944,6 +945,7 @@ impl Session {
             selected_groups: _,
             reveal_tracker: _,
             selected_effects: _,
+            edit_image_graph: _,
             effect_anchor: _,
             effect_lead: _,
             group_anchor: _,

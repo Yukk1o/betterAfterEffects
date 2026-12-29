@@ -1024,6 +1024,19 @@ fn params(
     def: &EffectDef,
     now: Time,
 ) {
+    let graph = def.match_name == bae_model::effect::image_graph::MATCH_NAME;
+    if graph {
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            if bae_ui::form::button(ui, tr("Edit Node Graph"), 0.0).clicked() {
+                let mut s = session.lock();
+                s.select_effects(vec![effect.clone()]);
+                s.edit_image_graph = Some(effect.clone());
+                drop(s);
+                cx.open_panel("node_graph");
+            }
+        });
+    }
     if def.match_name == bae_model::effect::stabilizer::MATCH_NAME {
         crate::tracker::stabilizer::controls(ui, cx, effect);
     }
@@ -1052,6 +1065,14 @@ fn params(
     // Depth at which a closed group hides its contents.
     let mut hidden_from: Option<usize> = None;
     for (index, param) in def.params.iter().enumerate() {
+        if graph
+            && !cx
+                .stage
+                .prim(effect)
+                .is_some_and(|v| v.attr(&param_attr(param.id)).is_some())
+        {
+            continue;
+        }
         let changed;
         let control = controls.as_ref().and_then(|map| map.get(&param.id));
         let param = if let Some(u) = control {

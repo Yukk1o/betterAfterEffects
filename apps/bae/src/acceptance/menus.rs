@@ -109,6 +109,7 @@ const AE_ITEMS: &[(&str, Option<&str>, &str)] = &[
 /// BAE-only items (no AE counterpart): the History and Agent panels and the
 /// Agent workspace.
 const BAE_ONLY: &[&str] = &[
+    "shell.window.node_graph",
     "shell.window.history",
     "shell.window.agent_activity",
     "shell.window.agent_proposals",
@@ -136,6 +137,8 @@ const BAE_ONLY: &[&str] = &[
     // Help ▸ Check for Updates….
     "shell.help.check_updates",
 ];
+
+mod node_graph;
 
 /// The rest of AE's menu bar (`menu.*` ids) comes from the AE command catalog,
 /// whose tests compare every entry with AE's `menus.json` (bae-ui-motion).
