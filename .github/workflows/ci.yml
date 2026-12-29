@@ -321,7 +321,7 @@ jobs:
           $product = [version]::new($info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart, $info.ProductPrivatePart)
           if ($info.FileVersion -cne $expected -or $info.ProductVersion -cne $expected -or
               "$file" -ne $expected -or "$product" -ne $expected -or
-              $info.ProductName -cne 'BAE' -or $info.FileDescription -cne 'BAE') {
+              $info.ProductName -cne 'BAE增强版' -or $info.FileDescription -cne 'BAE增强版') {
             $info | Format-List *
             throw "Expected BAE file and product versions $expected"
           }

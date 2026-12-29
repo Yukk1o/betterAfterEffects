@@ -564,7 +564,7 @@ pub fn info_plist(version: &str, built: u64) -> String {
     let build = bundle_build(built);
     let entries = [
         ("CFBundleName", Str(BUNDLE_NAME)),
-        ("CFBundleDisplayName", Str(BUNDLE_NAME)),
+        ("CFBundleDisplayName", Str("BAE增强版")),
         ("CFBundleIdentifier", Str(BUNDLE_ID)),
         ("CFBundleExecutable", Str(APP_BIN)),
         ("CFBundlePackageType", Str("APPL")),
@@ -844,7 +844,7 @@ mod tests {
         assert!(xml.ends_with("</dict>\n</plist>\n"));
         for (key, value) in [
             ("CFBundleName", "<string>BAE</string>"),
-            ("CFBundleDisplayName", "<string>BAE</string>"),
+            ("CFBundleDisplayName", "<string>BAE增强版</string>"),
             (
                 "CFBundleIdentifier",
                 "<string>io.github.felixdad.bae</string>",

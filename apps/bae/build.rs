@@ -62,10 +62,10 @@ fn append_version(resources: &mut Vec<u8>, major: u16, minor: u16, patch: u16) {
             let table = format!("{LANGUAGE:04x}{CODE_PAGE:04x}");
             version_block(out, &table, 0, 1, |out| {
                 for (name, value) in [
-                    ("FileDescription", "BAE"),
+                    ("FileDescription", "BAE增强版"),
                     ("FileVersion", version.as_str()),
                     ("LegalCopyright", "Copyright 2026 FELIXDAD"),
-                    ("ProductName", "BAE"),
+                    ("ProductName", "BAE增强版"),
                     ("ProductVersion", version.as_str()),
                 ] {
                     let words = u16::try_from(value.encode_utf16().count() + 1).expect("fits");

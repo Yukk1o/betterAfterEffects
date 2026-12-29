@@ -152,7 +152,7 @@ fn register_project_folders(
     // Not `open`: Open keeps going into the folder.
     let verb = format!(r"{class}\shell\baeopen");
     let open = format!(r"{verb}\command");
-    let label = crate::i18n::tr("Open in BAE");
+    let label = crate::i18n::tr("Open in BAE Enhanced");
     if !writes(registry, &open, exe, command, || {
         registry.get(&verb, "").as_deref() == Some(label)
     }) {
@@ -175,10 +175,12 @@ fn register_ae_projects(
 ) -> std::io::Result<bool> {
     let class = format!(r"Software\Classes\{AE_PROG_ID}");
     let open = format!(r"{class}\shell\open\command");
+    let name = crate::i18n::tr(bae_platform::DISPLAY_NAME);
     if !writes(registry, &open, exe, command, || {
         registry
             .get(r"Software\RegisteredApplications", "BAE")
             .is_some()
+            && registry.get(CAPABILITIES, "ApplicationName").as_deref() == Some(name)
     }) {
         return Ok(false);
     }
@@ -187,11 +189,11 @@ fn register_ae_projects(
     registry.set(&open, "", command)?;
     // "Open With" only: the default stays the user's choice.
     registry.set(r"Software\Classes\.aep\OpenWithProgids", AE_PROG_ID, "")?;
-    registry.set(CAPABILITIES, "ApplicationName", "BAE")?;
+    registry.set(CAPABILITIES, "ApplicationName", name)?;
     registry.set(
         CAPABILITIES,
         "ApplicationDescription",
-        "BAE motion graphics and visual effects",
+        "BAE Enhanced motion graphics and visual effects",
     )?;
     registry.set(
         &format!(r"{CAPABILITIES}\FileAssociations"),
@@ -365,6 +367,23 @@ mod tests {
         for key in PICKED {
             assert_eq!(registry.command(key), None, "{key}");
         }
+        assert!(!register(&registry, &me).unwrap());
+    }
+
+    #[test]
+    fn the_same_install_refreshes_its_display_name_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let me = exe(tmp.path(), "BAE", "bae.exe", 100);
+        let registry = Fake::default();
+        assert!(register(&registry, &me).unwrap());
+        registry
+            .set(CAPABILITIES, "ApplicationName", "BAE")
+            .unwrap();
+        assert!(register(&registry, &me).unwrap());
+        assert_eq!(
+            registry.get(CAPABILITIES, "ApplicationName").as_deref(),
+            Some(crate::i18n::tr(bae_platform::DISPLAY_NAME))
+        );
         assert!(!register(&registry, &me).unwrap());
     }
 
