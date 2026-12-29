@@ -70,29 +70,41 @@ pub fn has_idle_hooks() -> bool {
 /// Runs the idle hooks once, `active_comp` the active item and `stamp` the
 /// project's timestamp; `script` runs the scripts they ask for.
 pub fn idle(active_comp: Option<CompInfo>, stamp: u64, script: &mut Script<'_>) {
+    with_idle(active_comp, stamp, script, hooks);
+}
+
+/// Runs the idle hooks once, in [`with_idle`].
+pub(crate) fn hooks() {
     let hooks = HOOKS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    with_idle(active_comp, stamp, script, || {
-        let _doing = crate::crash::doing("an idle hook");
-        for (plugin, hook, hook_refcon) in hooks {
-            let refcon = crate::general::refcon(plugin);
-            // SAFETY: a hook the plug-in registered, with the refcons it gave.
-            let hook: ae::AEGP_IdleHook = unsafe { std::mem::transmute(hook) };
-            let mut sleep: ae::A_long = 0;
-            if let Some(hook) = hook {
-                // SAFETY: as above; `sleep` is the hook's out value.
-                let err = unsafe { hook(refcon as _, hook_refcon as _, &mut sleep) };
-                if err != ok() {
-                    eprintln!("bae-aex-runner: an idle hook failed ({err})");
-                }
+    let _doing = crate::crash::doing("an idle hook");
+    for (plugin, hook, hook_refcon) in hooks {
+        let refcon = crate::general::refcon(plugin);
+        // SAFETY: a hook the plug-in registered, with the refcons it gave.
+        let hook: ae::AEGP_IdleHook = unsafe { std::mem::transmute(hook) };
+        let mut sleep: ae::A_long = 0;
+        if let Some(hook) = hook {
+            // SAFETY: as above; `sleep` is the hook's out value.
+            let err = unsafe { hook(refcon as _, hook_refcon as _, &mut sleep) };
+            if err != ok() {
+                eprintln!("bae-aex-runner: an idle hook failed ({err})");
             }
         }
-    });
+    }
+}
+
+/// In [`with_idle`]: the active comp is another, or the project is at `stamp`.
+pub(crate) fn now(active_comp: Option<CompInfo>, stamp: u64) {
+    if let Some(idle) = IDLE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        idle.active_comp = active_comp;
+        idle.given = stamp;
+        idle.stamp = stamp;
+    }
 }
 
 /// Runs `f` in idle time: AE's answers are about `active_comp` and the
 /// project at `stamp`, and `script` runs the scripts asked for. One idle
 /// time at once.
-pub(super) fn with_idle<R>(
+pub(crate) fn with_idle<R>(
     active_comp: Option<CompInfo>,
     stamp: u64,
     script: &mut Script<'_>,

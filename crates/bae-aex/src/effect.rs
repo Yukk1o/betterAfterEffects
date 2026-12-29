@@ -16,8 +16,8 @@ use bae_aex_host::caps::EffectCaps;
 use bae_aex_host::ipc::{
     Animation, CompInfo, CompLayer, DefaultCamera, Depth, Frame, FrameContext, FrameLayout,
     FrameMemory, FrameTime, IDENTITY, Kept, LayerDetail, LayerInfo, LayerKind, LayerRender,
-    LayerTime, MaskPath, NestedComp, OtherFrame, ParamCurve, ParamKey, ParamKeys, PreRendered,
-    Rect, Runner, RunnerError, Sound, SoundAsk,
+    LayerTime, MaskPath, NestedComp, OtherFrame, ParamCurve, ParamKey, ParamKeys, PluginScript,
+    PreRendered, Rect, Runner, RunnerError, Sound, SoundAsk,
 };
 use bae_aex_host::layers::CompList;
 use bae_aex_host::params::{ParamDescriptor, ParamKind, ParamValue};
@@ -103,6 +103,8 @@ pub struct Plugin {
     rests: Arc<std::sync::atomic::AtomicU64>,
     /// That runner's process (0: none yet).
     pid: std::sync::atomic::AtomicU32,
+    /// [`Self::draws_off_the_card`] when it was last looked at.
+    off_card: std::sync::atomic::AtomicBool,
     /// The most any runner of its held.
     peak: Arc<std::sync::atomic::AtomicU64>,
     /// The most a runner of its held in a frame, with the frame's pixels, which
@@ -541,7 +543,8 @@ fn card_is_full() -> bool {
 /// Runners that render ahead are started one after another, whichever plug-in's, each only
 /// while the graphics card has room ([`card_has_room`]), not all at once. Many plug-ins use the card
 /// without a word to BAE (Sapphire with CUDA), so every one of them is taken for such a
-/// plug-in. On Windows: the driver of a card of 24 GB, of which a renderer held 20, was
+/// plug-in, unless its own process has nothing of the card after a frame
+/// ([`Plugin::draws_off_the_card`]). On Windows: the driver of a card of 24 GB, of which a renderer held 20, was
 /// reset when seven started at the same moment, and the computer stood still. (A Mac's
 /// graphics memory is the system's, which is looked at for each.)
 const ONE_BY_ONE: bool = cfg!(windows);
@@ -557,17 +560,47 @@ const CARD_WAIT: Duration = Duration::from_secs(10);
 /// programs and the runners there leave of it. The first answer takes Windows 0.1 s: not
 /// for the render thread.
 fn card_has_room() -> bool {
-    let total = bae_render::effect::graphics_card_total();
-    let fits = |total| room_on_card(total, bae_platform::memory::graphics_card_used());
-    total.is_none_or(fits)
+    let Some(total) = bae_render::effect::graphics_card_total() else {
+        return true;
+    };
+    let fits = room_on_card(total, bae_platform::memory::graphics_card_used());
+    // (A larger card has room, unless another program holds most of it.)
+    if !fits && total < 16 << 30 {
+        // So much more that what BAE draws meanwhile does not take it again.
+        bae_render::effect::leave_on_card(least_left(total) + (1 << 28));
+    }
+    // (BAE is over what it may have there: it gives that back first.)
+    fits && (total >= 16 << 30 || !bae_render::effect::card_is_tight())
 }
 
 /// The same for a card of `total` bytes of which so many are `used`: a quarter of it stays
-/// free, and at least 4 GiB. One that has no memory of its own to speak of uses the
+/// free, and at least [`LEAST_LEFT`]. One that has no memory of its own to speak of uses the
 /// system's; of a real one nobody can say anything about, none.
 fn room_on_card(total: u64, used: Option<u64>) -> bool {
     let left = |used| total.saturating_sub(used);
-    total < 2 << 30 || used.is_some_and(|used| left(used) >= (total / 4).max(4 << 30))
+    total < 2 << 30 || used.is_some_and(|used| left(used) >= least_left(total))
+}
+
+fn least_left(total: u64) -> u64 {
+    (total / 4).max(LEAST_LEFT)
+}
+
+/// With so much left, what one more runner takes does not bring the card below
+/// [`CARD_ROOM`], where they are stopped again. (It was 4 GiB. A card of 8 with a desktop,
+/// a browser and BAE on it never has that left: every plug-in drew one frame after another
+/// there, all the time.)
+const LEAST_LEFT: u64 = CARD_ROOM + (1 << 29);
+
+/// Less of the graphics card than this has a process that draws without it: Windows counts
+/// a few MB for one that only has a window.
+const OFF_THE_CARD: u64 = 32 << 20;
+
+/// Whether the process `pid` has nothing of the graphics card, of whose memory `users` have
+/// so much each. Nobody at all: Windows does not tell.
+fn is_off_the_card(users: &[(u32, u64)], pid: u32) -> bool {
+    let holds = |&(user, bytes): &(u32, u64)| (user == pid).then_some(bytes);
+    let holds = users.iter().find_map(holds).unwrap_or(0);
+    pid != 0 && !users.is_empty() && holds < OFF_THE_CARD
 }
 
 /// Whose turn it is to start a runner rendering ahead ([`ONE_BY_ONE`]).
@@ -841,7 +874,7 @@ fn give_memory_back() -> bool {
 pub const RUNNERS_ENV: &str = "BAE_AEX_RUNNERS";
 
 /// Runners an MFR-safe plug-in renders frames in at once: half the cores,
-/// one per 2 GiB of memory, at most eight, with the frames in flight (input
+/// one per 2 GiB of memory, at most eight ([`bae_gpu::level`]), with the frames in flight (input
 /// and output, `frame_bytes` each) in 1/16 of memory; as far as there is room
 /// for what they hold ([`room_for`]). Without a known memory size, one. (CC Particle
 /// World at 1080p on 12 cores: 135 ms a frame in one, 45 in four, 35 in six.)
@@ -857,7 +890,20 @@ fn pool_size(frame_bytes: usize) -> usize {
     let memory = bae_platform::memory::total_bytes().unwrap_or(0);
     let by_memory = (memory >> 31) as usize;
     let by_frames = (memory / 16 / frame_bytes.max(1) as u64) as usize;
-    cores.min(by_memory).min(by_frames).clamp(1, 8)
+    let most = bae_gpu::level::now().plug_in_processes;
+    cores.min(by_memory).min(by_frames).clamp(1, most.max(1))
+}
+
+/// The processes plug-ins draw in now.
+pub fn processes() -> Vec<u32> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let own = plugins_open().into_iter().map(|p| p.pid.load(Relaxed));
+    let ahead = AHEAD_RUNNERS.lock();
+    let ahead = ahead.iter().map(|runner| runner.pid.load(Relaxed));
+    let all = own
+        .chain(ahead)
+        .filter(|pid| ![0, NO_PROCESS].contains(pid));
+    all.collect()
 }
 
 /// Memory the runners of all effects hold that are not for rendering ahead.
@@ -998,6 +1044,23 @@ fn few_runners() -> usize {
 }
 
 impl Plugin {
+    /// Whether it draws with the processor alone: how full the graphics card is does not
+    /// matter for its runners then. Asked once its own has rendered a frame. Takes Windows
+    /// tens of milliseconds: not for the render thread.
+    fn draws_off_the_card(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let users = bae_platform::memory::graphics_card_users();
+        let off = is_off_the_card(&users, self.pid.load(Relaxed));
+        self.off_card.store(off, Relaxed);
+        off
+    }
+
+    /// Whether its runners that render ahead have to go because the card is full.
+    fn card_is_too_full(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        CARD_FULL.load(Relaxed) && !self.off_card.load(Relaxed)
+    }
+
     /// Looks at what its `runner` held in the frame of `frame_bytes` it rendered.
     fn weigh(&self, runner: &Runner, frame_bytes: usize) {
         let held = runner.measure(bae_platform::process::most_memory);
@@ -1025,7 +1088,7 @@ impl Plugin {
         let others = ahead.runners.saturating_sub(ahead.leaving.len());
         let too_much = held > ahead_budget() && others > few_runners();
         let short = |free| free < LEAVE_FREE || free < taken_again();
-        let card = CARD_FULL.load(std::sync::atomic::Ordering::Relaxed);
+        let card = self.card_is_too_full();
         if too_much || card || free.is_some_and(short) {
             tracing::debug!("{}: a runner leaves, memory is short", self.name);
             let (pid, order) = (runner.0.pid(), std::sync::atomic::Ordering::Relaxed);
@@ -1071,6 +1134,7 @@ impl Plugin {
             holds: Default::default(),
             rests: Default::default(),
             pid: Default::default(),
+            off_card: Default::default(),
             peak: Default::default(),
             weighs: Default::default(),
             with: Default::default(),
@@ -1466,7 +1530,7 @@ impl Plugin {
             (_, true) => OWN_IDLE,
             _ => OWN_IDLE_SHORT,
         };
-        let card = CARD_FULL.load(std::sync::atomic::Ordering::Relaxed);
+        let card = self.card_is_too_full();
         let ahead_idle = match room && !card {
             true => AHEAD_IDLE,
             false => AHEAD_IDLE_SHORT,
@@ -1601,7 +1665,7 @@ impl Plugin {
                 .spawn({
                     let turn = turn.take();
                     move || {
-                        let room = || !ONE_BY_ONE || card_has_room();
+                        let room = || !ONE_BY_ONE || plugin.draws_off_the_card() || card_has_room();
                         plugin.start_ahead_runner(&warm, &process, room, turn);
                     }
                 });
@@ -3756,15 +3820,21 @@ fn kind_of(kind: bae_render::effect::LayerKind) -> LayerKind {
 /// meaning, its value in AE's units; `None` for properties AE has no layer
 /// stream for.
 fn layer_stream(p: &bae_render::effect::LayerProperty) -> Option<bae_aex_host::ipc::LayerStream> {
+    use bae_interop_ae::mapping::Conv;
     let which = layer_stream_of(p.attr)?;
-    let value = bae_aex_host::ipc::stream_numbers(&p.value)?;
+    // (After Effects has Audio Levels the other way round.)
+    let numbers = |v: &Value| match p.attr {
+        "audio:levels" => bae_aex_host::ipc::stream_numbers(&Conv::Sides.export(v)?),
+        _ => bae_aex_host::ipc::stream_numbers(v),
+    };
+    let value = numbers(&p.value)?;
     Some(bae_aex_host::ipc::LayerStream {
         which,
         value,
         animated: p.animated,
         expression: (p.expression.as_ref()).map(|e| bae_aex_host::ipc::StreamExpression {
             source: e.source.to_string(),
-            value: (e.value.as_ref()).and_then(bae_aex_host::ipc::stream_numbers),
+            value: (e.value.as_ref()).and_then(numbers),
         }),
     })
 }
@@ -3832,15 +3902,23 @@ fn layer_stream_of(attr: &str) -> Option<i32> {
 /// document and gone with it.
 fn key_set(curves: &bae_render::effect::LayerCurves) -> bae_aex_host::keys::KeySet {
     use bae_aex_host::keys::{KeySet, StreamKeys};
+    use bae_interop_ae::mapping::Conv;
     let make = || -> Arc<[StreamKeys]> {
         let marker = |m: &bae_render::effect::MarkerFacts| {
             let text = serde_json::to_string(&ae_marker(m)).unwrap_or_default();
             (m.time, bae_model::Keyframe::linear(Value::String(text)))
         };
         let own = curves.curves.iter().filter_map(|c| {
+            let sides = |(t, k): &(_, bae_model::Keyframe)| {
+                let value = Conv::Sides.export(&k.value)?;
+                Some((*t, Conv::Sides.key(k, value)))
+            };
             Some(StreamKeys {
                 which: layer_stream_of(c.attr)?,
-                keys: c.keys.clone(),
+                keys: match c.attr {
+                    "audio:levels" => c.keys.iter().filter_map(sides).collect(),
+                    _ => c.keys.clone(),
+                },
                 spatial: c.spatial,
             })
         });
@@ -4870,12 +4948,26 @@ mod tests {
             [20., 18.5, 10., 3.].map(|u| room(24., u)),
             [false, false, true, true]
         );
-        assert_eq!([5., 3.].map(|u| room(8., u)), [false, true]);
-        assert_eq!([1., 0.5].map(|u| room(4., u)), [false, false]);
+        // A card of 8 GB with a desktop, a browser and BAE on it has 3 left.
+        assert_eq!([6.5, 5., 3.].map(|u| room(8., u)), [false, true, true]);
+        assert_eq!([10., 9.5, 8.5].map(|u| room(12., u)), [false, false, true]);
+        assert_eq!([3., 2.5, 1.5].map(|u| room(4., u)), [false, false, true]);
         // Windows does not say.
         assert!(!room_on_card(gb(24.), None));
         // Graphics in the processor use the system's memory, which is looked at too.
         assert!(room_on_card(128 << 20, Some(100 << 20)) && room_on_card(128 << 20, None));
+    }
+
+    /// A plug-in that draws with the processor alone does not wait for the card.
+    #[test]
+    fn a_process_without_any_of_the_card_is_told_apart() {
+        let users = [(7, 900 << 20), (8, 3 << 20)];
+        assert_eq!(
+            [7, 8, 9].map(|pid| is_off_the_card(&users, pid)),
+            [false, true, true]
+        );
+        // It has not started, or Windows does not say who has what.
+        assert!(!is_off_the_card(&users, 0) && !is_off_the_card(&[], 9));
     }
 
     /// One start at a time, whichever plug-in's, and a pause after it.

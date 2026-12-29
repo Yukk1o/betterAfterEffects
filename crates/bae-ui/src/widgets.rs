@@ -432,7 +432,8 @@ impl Widget for HotNumber<'_> {
                 };
                 let step = 10f64.powi(-(self.decimals as i32));
                 let raw = state.carry + dx * self.speed * factor;
-                let applied = (raw / step).trunc() * step;
+                // (Ten steps of 0.1 are a little less than 1 in binary.)
+                let applied = (raw / step + raw.signum() * 1e-6).trunc() * step;
                 state.carry = raw - applied;
                 if applied != 0.0 {
                     let v = without_float_noise(*self.value + applied)

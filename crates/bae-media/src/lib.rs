@@ -114,7 +114,9 @@ pub use sequence::{ImageSequence, ImageSequenceSource, detect_sequence};
 pub use source::{MediaError, MediaFormat, MediaFormats, MediaSource, OpenOptions, SequenceMode};
 pub use time::{FrameRate, Time, Timecode};
 
-pub use audio::{AudioBuffer, AudioSource, FileAudio, MemoryAudio, Waveform};
+pub use audio::{
+    AudioBuffer, AudioSource, FileAudio, MemoryAudio, UnreadSound, Waveform, unread_sound,
+};
 pub use audio_fx::eq_band_response_db;
 pub use export::{
     EncodeOutput, EncodeSettings, EncodeStats, Encoder, EncoderFormat, ExrCompression,

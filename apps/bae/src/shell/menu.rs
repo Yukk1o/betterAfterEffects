@@ -213,6 +213,15 @@ pub fn extra_items() -> Vec<(&'static str, MenuItemSpec)> {
         ),
         ("shell.window.history", panel("history", "History", 1)),
         (
+            "shell.window.plugin_market",
+            // Beside AE's Extensions (the third group, its sixth line): below all the panels
+            // it was off the end of a screen of 1080 lines at 125 %.
+            MenuItemSpec::new(&["Window"], "Plug-in Market...", ids::OPEN_PANEL)
+                .params(Invocation::plugin_market().params)
+                .group(2)
+                .order(7),
+        ),
+        (
             "shell.window.version_history",
             panel("version_history", "Version History", 5),
         ),
@@ -1633,6 +1642,11 @@ mod tests {
         assert_eq!(chord("shell.file.save_as").as_deref(), Some("Cmd+Shift+S"));
         let mut window = titles(menu("Window"));
         assert_eq!(window.pop().as_deref(), Some("Node Graph"));
+        let extensions = window.iter().position(|t| t == "Extensions ▸").unwrap();
+        assert_eq!(
+            window[extensions - 1..extensions + 3],
+            ["---", "Extensions ▸", "Plug-in Market...", "---"]
+        );
         assert_eq!(
             window[window.len() - 7..],
             [

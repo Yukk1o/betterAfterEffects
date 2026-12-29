@@ -38,10 +38,10 @@ use crate::toolbar::Toolbar;
 use crate::workspace::WorkspacePreset;
 use crate::{titlebar, widgets};
 
-pub use shortcuts::CommandEntry;
 pub(crate) use shortcuts::ZH as SHORTCUTS_ZH;
 /// Folder of the Keyboard Shortcuts presets in the config folder.
 pub use shortcuts::presets::FOLDER as SHORTCUT_PRESETS_FOLDER;
+pub use shortcuts::{CommandEntry, ShortcutsInUse};
 
 /// Height of the status strip at the bottom of the window.
 pub const STATUS_H: f32 = 0.0;
@@ -132,6 +132,8 @@ const AE_TOOLS: [(Icon, &str); 18] = [
 
 pub struct Workbench {
     dock: Dock,
+    /// The size of the panels' place when it was last drawn.
+    panels_size: egui::Vec2,
     panels: HashMap<PanelId, Box<dyn Panel>>,
     kinds: Arc<Registry<PanelKind>>,
     presets: Arc<Registry<WorkspacePreset>>,
@@ -216,6 +218,11 @@ impl Workbench {
     /// they live in memory.
     pub fn set_shortcut_presets_dir(&mut self, dir: Option<std::path::PathBuf>) {
         self.shortcut_presets_dir = dir;
+    }
+
+    /// The state is to be saved now, not only at exit.
+    pub fn save_soon(&mut self) {
+        self.save_requested = true;
     }
 
     /// Whether the state changed in a way to save now (not only at exit): the
@@ -333,6 +340,7 @@ impl Workbench {
     ) -> Self {
         let mut wb = Workbench {
             dock: Dock::new(crate::dock::Node::tabs(&[])),
+            panels_size: egui::Vec2::ZERO,
             panels: HashMap::new(),
             kinds,
             presets,
@@ -659,7 +667,7 @@ impl Workbench {
     }
 
     /// Keymap `id` with the modules' extensions, without the user's changes.
-    pub(super) fn extended_keymap(&self, id: &str) -> Keymap {
+    pub fn extended_keymap(&self, id: &str) -> Keymap {
         let mut base = self
             .keymaps
             .get(id)
@@ -825,6 +833,7 @@ impl Workbench {
             // AE leaves a 1 pt black edge under the panels.
             pos2(full.right() - 1.0, status_rect.top() - 1.0),
         );
+        self.panels_size = dock_rect.size();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(dock_rect));
         let kinds = self.kinds.snapshot();
         let focused = self.dock.focused_panel().cloned();
@@ -1047,6 +1056,7 @@ impl Workbench {
         };
         let mut hits = Vec::new();
         let mut captured_tab = false;
+        let mut new = crate::keymap::presses(ctx);
         let held = ctx.input_mut(|input| {
             // egui-winit turns every Cmd/Ctrl+C / X / V into Copy / Cut / Paste,
             // with Shift or Alt held too (and sends no key event): those chords
@@ -1101,13 +1111,18 @@ impl Workbench {
                     {
                         return true;
                     }
-                    if *key == Key::Tab && modifiers.is_none() {
-                        captured_tab = true;
-                        if *repeat {
-                            return false;
+                    captured_tab |= *key == Key::Tab && modifiers.is_none();
+                    // Held down, a key comes again and again.
+                    let repeat = match &mut new {
+                        Some(new) => {
+                            let at = new.iter().position(|k| k == key);
+                            at.map(|at| new.swap_remove(at)).is_none()
                         }
+                        None => *repeat,
+                    };
+                    if !repeat || crate::keymap::steps(&binding.action) {
+                        hits.push(binding.invocation());
                     }
-                    hits.push(binding.invocation());
                     false
                 }
                 Event::Copy | Event::Cut if !typing && only.is_none() => {
@@ -1165,6 +1180,23 @@ impl Workbench {
         let near = self.home_of(&id);
         self.dock.open_near(id.clone(), &near);
         self.dock.focus_panel(&id);
+    }
+
+    /// Opens the panel `id` as a tab with the first of `beside` that is open; whether it
+    /// was closed before.
+    pub fn open_panel_beside(&mut self, id: PanelId, beside: &[PanelId]) -> bool {
+        let opened = self.dock.frame_of(&id).is_none();
+        match beside.iter().any(|b| self.dock.frame_of(b).is_some()) {
+            true => self.dock.open_near(id, beside),
+            false => self.open_panel(id),
+        }
+        opened
+    }
+
+    /// Takes the panel `id` out of the dock.
+    pub fn take_out_panel(&mut self, id: &PanelId) {
+        self.dock.close(id);
+        self.panels.remove(id);
     }
 
     /// Panels whose frame a closed panel `id` opens into (in order): the tabs
@@ -1849,6 +1881,7 @@ mod tests {
             time,
             ..Default::default()
         };
+        crate::keymap::note_presses(ctx, &input.events);
         let mut out = Vec::new();
         let mut full = ctx.run_ui(input, |ui| out = wb.ui(ui, &cx, |_| {}));
         full.textures_delta.clear();
@@ -2072,6 +2105,7 @@ mod tests {
                         Binding::new("Space", "motion.play"),
                         Binding::new("Enter", "layer.rename"),
                         Binding::new("U", "layer.reveal_keyframes"),
+                        Binding::new("PageDown", "motion.step"),
                     ],
                 )),
             )
@@ -2085,6 +2119,25 @@ mod tests {
         assert_eq!(
             frame_in(&ctx, &mut wb, vec![key(Key::Space, none)]),
             vec![Invocation::new("motion.play")]
+        );
+
+        // Held, it comes again and again, and plays once (#2810). What goes by steps goes on.
+        let again = |key| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: true,
+            modifiers: none,
+        };
+        let held = vec![key(Key::Space, none), again(Key::Space), again(Key::Space)];
+        assert_eq!(frame_in(&ctx, &mut wb, held).len(), 1);
+        assert!(frame_in(&ctx, &mut wb, vec![again(Key::Space)]).is_empty());
+        let held = vec![key(Key::PageDown, none), again(Key::PageDown)];
+        assert_eq!(frame_in(&ctx, &mut wb, held).len(), 2);
+        // Nobody saw it go up: the next press counts all the same.
+        assert_eq!(
+            frame_in(&ctx, &mut wb, vec![key(Key::Space, none)]).len(),
+            1
         );
 
         // A focused button: Space and Enter press it, nothing else runs.

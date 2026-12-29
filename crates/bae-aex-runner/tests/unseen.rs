@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use bae_aex_host::ipc::{
     Depth, Dialog, DialogAction, DialogResult, Frame, FrameContext, FrameTime, LayerInfo,
-    LayerKind, Rect, Runner, RunnerError,
+    LayerKind, PluginScript, Rect, Runner, RunnerError,
 };
 use bae_aex_host::params::ParamValue;
 use bae_aex_host::windows;
@@ -239,7 +239,7 @@ fn ask(
         comp: Vec::new(),
         context: FrameContext::default(),
     };
-    let script = &mut |_: &str| (Err("no scripts here".to_owned()), 0);
+    let script = &mut |_: &PluginScript| (Err("no scripts here".to_owned()), 0);
     let (plugin, pick) = (plugin.to_owned(), &mut |_: &str, _| None);
     runner.dialog(plugin, 0, dialog, |_, _| None, pick, script)
 }
@@ -282,7 +282,7 @@ fn only_windows_the_user_asked_for_are_seen() {
     runner.load(&plugin, 0).unwrap();
     draw(&mut runner);
     draw(&mut runner);
-    let script = &mut |_: &str| (Err("no scripts here".to_owned()), 0);
+    let script = &mut |_: &PluginScript| (Err("no scripts here".to_owned()), 0);
     let began = Instant::now();
     runner.idle(None, 1, script).unwrap();
     assert!(began.elapsed() > Duration::from_millis(300), "no idle hook");

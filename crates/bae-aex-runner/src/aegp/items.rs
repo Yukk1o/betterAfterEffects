@@ -319,6 +319,11 @@ fn implemented(version: i32) -> Vec<(&'static str, Stub)> {
             unsafe extern "C" fn(I, *mut ae::A_Ratio) -> E
         ),
         f!(
+            "AEGP_GetItemMRUView",
+            super::comp_frame::view,
+            unsafe extern "C" fn(I, *mut ae::AEGP_ItemViewP) -> E
+        ),
+        f!(
             "AEGP_GetItemDuration",
             item_duration,
             unsafe extern "C" fn(I, *mut ae::A_Time) -> E

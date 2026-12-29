@@ -388,6 +388,14 @@ impl Row {
     }
 }
 
+/// The way to more effects and presets than there are here.
+const MARKET: &str = "Find More in the Plug-in Market...";
+
+fn open_market(cx: &mut PanelContext<'_>) {
+    let bae_ui::Invocation { id, params } = bae_ui::Invocation::plugin_market();
+    cx.invoke_with(&id, params);
+}
+
 impl Panel for EffectsPanel {
     fn tab(&self, _cx: &PanelContext<'_>) -> TabInfo {
         TabInfo::new(tr("Effects & Presets"))
@@ -484,6 +492,10 @@ impl Panel for EffectsPanel {
             super::manager::open(cx);
             ui.close();
         }
+        if ui.button(tr(MARKET)).clicked() {
+            open_market(cx);
+            ui.close();
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
@@ -563,6 +575,7 @@ impl Panel for EffectsPanel {
         let searching = !query.is_empty();
         let mut apply: Option<String> = None;
         let mut apply_preset = None;
+        let mut market = false;
         let mut list: Rows = Vec::new();
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if browse {
@@ -651,8 +664,16 @@ impl Panel for EffectsPanel {
                         });
                     }
                 }
+                // Not here: perhaps there.
+                if searching {
+                    ui.add_space(8.0);
+                    market = widgets::link(ui, tr(MARKET)).clicked();
+                }
             });
         self.rows = list;
+        if market {
+            open_market(cx);
+        }
         // Properties, items and effects dragged onto the list are saved in a
         // preset (AE: not on the search field).
         if ui.rect_contains_pointer(list_area)

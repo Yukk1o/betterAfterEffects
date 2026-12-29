@@ -57,7 +57,16 @@ BAE 按这个次序找，文件夹里的文件夹也找：
 | Optical Flares | 能载入，编辑窗口和画面还没有逐项对过 |
 | Cineware、mocha shape | 不支持。工程里已有的原样保留，画面上没有它们 |
 
-别的插件用不了时，请把插件名、版本和日志一起[告诉我们](https://github.com/FELIXDAD/betterAfterEffects/issues/new)。
+别的插件用不了时，请把插件名、版本和日志一起[告诉我们](https://github.com/FELIXDAD/BetterEffects/issues/new)。
+
+### FX Console 这类弹出窗口的工具
+
+[FX Console](https://www.videocopilot.net/fxconsole/) 这类工具不是效果：它一直等着，按下快捷键就弹出一个小窗口。放法和别的插件一样，装给 AE 的不用再装。选中一个图层，按 `Ctrl+空格`（Mac 上也是 Ctrl），打几个字母找效果或动画预设，回车加上去；按一次撤消就没了。动画预设是 AE 的那些，没装 AE 的电脑上只有效果。
+
+- **按了没反应，或者弹出来以后打的是中文**：`Ctrl+空格` 也是输入法切换中英文的键（Mac 上是“选择上一个输入法”）。点它窗口上的齿轮，把 **Shortcut** 换成 `Shift + Space` 或别的，点 **OK**。
+- **可以同时加到几个图层，这一点比 AE 多。**选中几个图层再按，效果加到每一个（摄像机、灯光和锁住的跳过），按一次撤消全没。在 AE 里多选时它写“No layer is selected.”，加不了。窗口上写的是最先选中的那个图层。
+- 它的截图按钮（相机）在 BAE 里还不能用。
+- 它只在 BAE 在最前面时才看键盘。BAE 退出，它也退出；它自己崩溃了，BAE 不受影响，重新打开 BAE 就又有了。
 
 ### 插件没起作用时
 

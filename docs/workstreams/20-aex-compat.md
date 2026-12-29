@@ -438,6 +438,16 @@
   - `bae_platform::unseen`：不显示的桌面、在上面起进程、找那里的窗口和上面的字；`bae_aex_host::windows`：谁在等人、用户要看哪个。`Runner::start_for` 在看不见的地方，`Runner::start_for_user` 在用户的桌面上。
   - 插件上一次回答时就开着的窗口不算在等人（有的插件一直留着一个）。
   - 测试插件 `examples/opens_windows.rs`；`tests/unseen.rs` 里 `what_plugins_draw_and_open`（平时不跑）把装着的插件各画一帧，列出画出来的平均值和开过的窗口。
+- [x] 常驻的通用插件（2026-12-27，#2336 FX Console）：
+  - 量法：真的 FX Console 1.0.7（没装进 AE）放在 `bae-aex-runner` 里跑，`BAE_AEX_TRACE=calls` 记下它的每次调用。它启动时只登记空闲回调和结束回调；第一次空闲时问一遍装了哪些效果；之后每次空闲只看键盘，不调 AE 的函数。
+  - 结构见 `docs/spec/aex-compat.md` 3.14：`bae_aex_host::stay`（协议和 BAE 那边的线程）、`bae_aex::stay`（谁留下、告诉它什么、崩了怎么办）、`bae-aex-runner` 的 `stay.rs` 和 `stay/`（事件循环、最前面和键盘，Mac、Windows 各一份）。
+  - 占用（Mac mini M6，FX Console，900 个效果，每秒叫 30 次）：处理器 0.25% 个核，内存 18 MB；BAE 不在最前面时处理器 0。
+  - 空闲时的效果（`aegp/idle_effects.rs`）：句柄按“图层 + 第几个 + match name”认，删掉、移动别的效果时跟着改。参数按 AE 的序号（0 是图层本身）。
+  - 撤销组：`AEGP_StartUndoGroup` 到 `EndUndoGroup` 之间的脚本带同一个 `UndoGroup`，用户撤销一次就都没了。
+  - 测试插件 `examples/stays.rs` 做的事和 FX Console 一样（自己看键盘、开窗口、按名字加效果）。`tests/stays.rs`：叫不叫、脚本、崩溃、结束；Windows 上另有真窗口真按键的一条。
+  - BAE 放在名字很短的文件夹里（2026-12-29，Mac，真的 FX Console）：没改以前它一启动就崩（SIGABRT），改了以后正常，AE 的动画预设也找得到、加得上、撤得掉。
+  - 真的 FX Console 1.0.7 在 BAE 里走过（2026-12-29，Mac）：弹出、打字、回车加到选中的图层、一次撤消、换合成、播放中加、设置窗口、图库、随 BAE 退出，都对。按住 40 毫秒的快按 10 次都认得，所以每 33 毫秒叫一次够用。同一份插件放进 AE 26.2.1 对过：选中两个图层时它自己写“No layer is selected.”；按下快捷键后约 0.3 秒起打的字才进它的窗口，BAE 里也是。
+  - 还没做：菜单命令、面板、写关键帧、渲染一帧（FX Console 的截图）、`AEGP_CauseIdleRoutinesToBeCalled`。
 - [ ] 之后：自定义界面（PF_Cmd_EVENT）；.aep 导入时还原为插件效果；按 5090 统计的用量逐个测真实插件（Mocha、BSKLQRLHT、Deep Glow、Unmult、rg shadow）。
 
 ## 请求（其他工作流在这里留言）

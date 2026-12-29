@@ -54,8 +54,8 @@ impl Scene {
             let comp = PrimPath::new("/comps/first").unwrap();
             let stage = self.h.state().doc.stage();
             let (facts, stamp) = (bae_render::eval::comp_facts(stage, &comp), stage.revision());
-            bae_aex::effect::idle(facts.as_ref(), stamp, &mut |plugin, source| {
-                let said = self.script(plugin, source);
+            bae_aex::effect::idle(facts.as_ref(), stamp, &mut |plugin, asked| {
+                let said = self.script(plugin, &asked.source);
                 let said = said.map(|v| match v {
                     Json::String(text) => text,
                     Json::Null => "undefined".to_owned(),

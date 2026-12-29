@@ -1,4 +1,4 @@
-# BAE (betterAfterEffects) Cargo workspace.
+# BAE (BetterEffects) Cargo workspace.
 #
 # This is a *virtual* workspace: there is no root package. Every crate lives in
 # `apps/*`, `crates/*`, `services/*`, `xtask` or `tools/*`, and new crates under
@@ -32,11 +32,11 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.2.5"
+version = "0.2.7"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
-repository = "https://github.com/FELIXDAD/betterAfterEffects"
+repository = "https://github.com/FELIXDAD/BetterEffects"
 publish = false
 
 [workspace.lints.cargo]
@@ -81,6 +81,7 @@ bae-interop-ai = { path = "crates/bae-interop-ai" }
 bae-model = { path = "crates/bae-model" }
 bae-anim = { path = "crates/bae-anim" }
 bae-agent = { path = "crates/bae-agent" }
+bae-market = { path = "crates/bae-market" }
 bae-media = { path = "crates/bae-media" }
 bae-sync = { path = "crates/bae-sync" }
 bae-ui-collab = { path = "crates/bae-ui-collab" }
@@ -102,6 +103,7 @@ bae-motion = { path = "crates/bae-motion" }
 bae-track = { path = "crates/bae-track" }
 bae-vision = { path = "crates/bae-vision" }
 bae-vector = { path = "crates/bae-vector" }
+bae-ui-market = { path = "crates/bae-ui-market" }
 bae-ui-motion = { path = "crates/bae-ui-motion" }
 bae-effects = { path = "crates/bae-effects" }
 bae-text = { path = "crates/bae-text" }
@@ -146,12 +148,14 @@ rfd = { version = "0.18.0", default-features = false }
 # only when a panel opens; no bundled browser (AGENTS.md, ARCHITECTURE §11).
 # No default features: they are Linux's WebKitGTK.
 wry = { version = "=0.57.3", default-features = false }
+# WebView2 says that its processes ended (`shell::cep_views`); wry links it anyway.
+webview2-com = "0.39.1"
 
 # ---- document model, collaboration, scripting ----
 loro = "1.18.0"
 loro-internal = "1.18.0"
-rquickjs = "0.14.0"
-rquickjs-sys = "0.14.0"
+rquickjs = "0.15.0"
+rquickjs-sys = "0.15.0"
 # Comparing sublayer IDs as file names (macOS and Windows ignore case and
 # Unicode normalization form); already in the tree through rmcp.
 unicode-normalization = "0.1.26"
@@ -390,6 +394,11 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.bae-import]
 opt-level = "s"
+# Installing plug-ins and their market: files and network, once per click.
+[profile.release.package.bae-market]
+opt-level = "z"
+[profile.release.package.bae-ui-market]
+opt-level = "z"
 # What was in bae-ui-motion and in apps/bae: reading and saving projects, the tables of menus
 # and effects.
 [profile.release.package.bae-host]

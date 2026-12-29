@@ -5,6 +5,7 @@
 //! - `dist`:  release build and packaging (`BAE.app` + DMG on macOS, zip on Windows).
 //! - `bench`: workspace benchmarks (entry point for workstream 04).
 //! - `icons`: render the application icon into `assets/icons/app/`.
+//! - `market`: the signed catalog of the plug-in market, from `market/entries`.
 //! - `schemas`: write what agents read about the commands' parameters into
 //!   `crates/bae-model/command-schemas.txt`.
 //! - `update-key`, `sign`, `verify`: the signatures BAE checks before it updates itself.
@@ -16,6 +17,7 @@ mod delta;
 mod dist;
 mod dmg;
 mod icon;
+mod market;
 mod sign;
 mod size;
 mod util;
@@ -45,6 +47,7 @@ Tasks:
             (after a command was added or its parameters changed)
   update-key  Make the key that signs packages, print the public half
   sign    Sign packages for BAE's own updates: <package>.sig beside each
+  market  Make the signed catalog of the plug-in market from market/entries
   verify  Look at the signatures beside packages as BAE does before it installs one
   help    Show this message
 
@@ -68,6 +71,7 @@ fn main() -> ExitCode {
         Some("schemas") => schemas(),
         Some("update-key") => sign::key(rest),
         Some("sign") => sign::sign(rest),
+        Some("market") => market::run(rest),
         Some("verify") => sign::verify(rest),
         Some(other) => Err(anyhow::anyhow!(
             "unknown task `{other}` (run `cargo xtask help`)"

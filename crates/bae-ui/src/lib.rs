@@ -24,7 +24,7 @@ pub mod color_picker;
 pub mod cursor;
 pub mod dialog;
 pub mod dock;
-pub use bae_actions::files;
+pub use bae_actions::{PLUGIN_MARKET, files};
 pub mod form;
 pub mod history;
 pub mod i18n;

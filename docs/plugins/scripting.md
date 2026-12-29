@@ -242,7 +242,7 @@ p.setValue(d);                                     // 到这里才写进工程
 
 ## 把脚本做成插件
 
-将 [align-to-grid 示例](../../plugins/examples/align-to-grid) 放入 betterAfterEffects 的用户插件目录。打开合成，选中图层，使用「图层 ▸ 变换 ▸ 将图层对齐到网格」或 `Ctrl+Alt+G` 对齐到 10 像素网格。「文件 ▸ 脚本 ▸ 列出未对齐网格的图层」会在日志中列出未对齐的图层数量。通过 MCP 调用同一自动化入口会得到图层名称列表。
+将 [align-to-grid 示例](../../plugins/examples/align-to-grid) 放入 BetterEffects 的用户插件目录。打开合成，选中图层，使用「图层 ▸ 变换 ▸ 将图层对齐到网格」或 `Ctrl+Alt+G` 对齐到 10 像素网格。「文件 ▸ 脚本 ▸ 列出未对齐网格的图层」会在日志中列出未对齐的图层数量。通过 MCP 调用同一自动化入口会得到图层名称列表。
 
 在 `[script]` 的 `entry` 中填写 ES 模块文件路径。模块可以从 `"bae"` 导入 `app`、`CompItem` 等脚本对象。`[[command]]` 和 `[[automation]]` 的 `entry` 分别填写导出的函数名。宿主在调用时把参数对象传给函数，并将其返回值转换成 JSON。命令的参数 Schema 来自清单指向的 JSON 文件，供 MCP 展示；导出函数负责检查传入值。
 

@@ -188,7 +188,6 @@ pub(crate) fn open_clicked(
     layer: &PrimPath,
     alt: bool,
     tool: crate::tools::Tool,
-    eval: &mut EvalCache,
 ) {
     // AE: a camera or light has no Layer panel; double-clicking it opens its
     // Camera Settings or Light Settings.
@@ -211,32 +210,8 @@ pub(crate) fn open_clicked(
         if let Some(source) = query::precomp_source(cx.stage, layer) {
             if (prefs.str("composition.double_click_comp_layer") == "source_comp_panel") != alt {
                 let mut s = session.lock();
-                if prefs.bool("composition.synchronize_time_all_related_items")
-                    && let Some(info) = query::comp_info(cx.stage, &source)
-                {
-                    let now = s.active_time();
-                    let remap = cx
-                        .stage
-                        .prim(layer)
-                        .and_then(|p| query::static_value(&p, "time_remap_enabled"))
-                        .and_then(|v| v.as_bool())
-                        == Some(true);
-                    let time = if remap {
-                        eval.get(cx.stage)
-                            .evaluate_attribute(cx.stage, layer, "time_remap", now)
-                            .ok()
-                            .and_then(|v| {
-                                v.as_time().or_else(|| v.as_f64().map(Time::from_seconds))
-                            })
-                    } else {
-                        None
-                    };
-                    s.set_time(
-                        &info,
-                        time.unwrap_or_else(|| {
-                            query::layer_timing(cx.stage, layer).layer_time(now)
-                        }),
-                    );
+                if let Some(info) = query::comp_info(cx.stage, &source) {
+                    s.enter(cx.stage, layer, &info);
                 }
                 // The Composition Navigator's path runs through the comp it
                 // was opened from.

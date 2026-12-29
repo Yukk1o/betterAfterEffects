@@ -622,7 +622,15 @@ impl AnimEvaluator {
                 out.motion_samples = std::mem::take(s).into();
             }
             if let Some(drawn) = contents.get_mut(i) {
-                out.content_samples = std::mem::take(drawn).into();
+                let drawn = std::mem::take(drawn);
+                // Text that says something else than at the frame's time and does not change
+                // while the shutter is open is a layer like any other.
+                match drawn.first() {
+                    Some(first) if drawn.iter().all(|c| same_content(first, c)) => {
+                        out.content = first.clone();
+                    }
+                    _ => out.content_samples = drawn.into(),
+                }
             }
             // Layer > Mask > Motion Blur: the mask paths across the shutter.
             if let Some(masks) = mask_motion.get_mut(i) {
@@ -719,6 +727,8 @@ impl AnimEvaluator {
         let mut layers: Vec<Vec<LayerSample>> = vec![Vec::new(); ec.layers.len()];
         // (`None`: as in the frame.)
         let mut contents: Vec<Vec<Option<LayerContent>>> = vec![Vec::new(); ec.layers.len()];
+        // What the text layers say as the shutter opens.
+        let mut said = vec![None; ec.layers.len()];
         let mut cameras = Vec::with_capacity(times.len());
         let mut lights = Vec::with_capacity(times.len());
         for &t in times {
@@ -785,6 +795,20 @@ impl AnimEvaluator {
                     && matches!(l.kind, LayerKind::Shape | LayerKind::Text)
                 {
                     let s = &at.layers[i];
+                    let mut changed = None;
+                    if l.kind == LayerKind::Text {
+                        // It says what it says as the shutter opens: a counter shows one
+                        // number (AE 26.2.1, issue 2832).
+                        let first = said[i].get_or_insert_with(|| s.text.clone());
+                        if let (Some(text), Some(first)) = (&s.text, &*first)
+                            && text != first
+                        {
+                            let mut then = s.clone();
+                            then.text = Some(Box::new(text.saying(first)));
+                            changed = Some(then);
+                        }
+                    }
+                    let s = changed.as_ref().unwrap_or(s);
                     contents[i].push((!same_drawing(l, s)).then(|| drawn(s)));
                 }
             }
@@ -1589,6 +1613,16 @@ fn custom(provider: &str, l: &EvaluatedLayer, hash: impl FnOnce(&mut FxHasher)) 
         hash: h.finish(),
         data: Arc::new(l.clone()),
     })
+}
+
+/// Whether two contents of [`custom`] are drawn the same.
+fn same_content(a: &LayerContent, b: &LayerContent) -> bool {
+    match (a, b) {
+        (LayerContent::Custom(a), LayerContent::Custom(b)) => {
+            (a.hash, &a.provider, &a.prim) == (b.hash, &b.provider, &b.prim)
+        }
+        _ => false,
+    }
 }
 
 /// What shape or text layer `l` draws.

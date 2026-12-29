@@ -4831,7 +4831,7 @@ impl Run<'_> {
                     let args = self.args(args)?;
                     self.call(&f, args)?
                 }
-                // A Layer Control's parameter is a layer (or null).
+                // A Layer Control's parameter is a layer (or undefined).
                 V::Effect(c, l, path, false) => {
                     let attr = env.param(c, l, &path, self.which(args)?.as_ref())?;
                     V::Prop(PropRef {

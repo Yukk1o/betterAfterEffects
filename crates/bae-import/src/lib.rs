@@ -57,10 +57,21 @@ pub fn is_photoshop(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb"))
 }
 
+const VECTOR: [&str; 2] = ["ai", "pdf"];
+
 /// Illustrator and PDF files, imported as vector footage.
 pub fn is_vector(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("ai") || e.eq_ignore_ascii_case("pdf"))
+        .is_some_and(|e| VECTOR.iter().any(|known| e.eq_ignore_ascii_case(known)))
+}
+
+/// The extensions of the files [`probe_file`] reads that [`formats`] do not name (nor
+/// [`bae_media::audio::AUDIO_EXTENSIONS`]): 3D models, data, drawings.
+pub fn other_extensions() -> impl Iterator<Item = &'static str> {
+    let data = bae_model::data::DataFormat::ALL.map(|format| format.token());
+    (bae_render::model::EXTENSIONS.into_iter())
+        .chain(data)
+        .chain(VECTOR)
 }
 
 pub fn file_name(path: &Path) -> String {
@@ -343,13 +354,18 @@ pub fn probe_file(
             let name = match &info.sequence {
                 Some(seq) => {
                     let part = defaults.sequence_range.is_some();
-                    let name = match part {
-                        true => bae_model::asset::sequence_name(
+                    let first = info.path.to_string_lossy();
+                    let folder = (sequence == SequenceMode::Alphabetical)
+                        .then(|| bae_model::asset::folder_name(&first))
+                        .flatten();
+                    let name = match (folder, part) {
+                        (Some(folder), _) => folder.to_owned(),
+                        (None, true) => bae_model::asset::sequence_name(
                             &seq.pattern,
                             (seq.first, seq.last),
                             part,
                         ),
-                        false => sequence_name(seq),
+                        (None, false) => sequence_name(seq),
                     };
                     if defaults.report_missing && !seq.missing.is_empty() {
                         out.notices.push(format!(

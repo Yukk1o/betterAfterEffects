@@ -35,6 +35,7 @@ use crate::keys::{KeySet, KeysHeld};
 use crate::layers::{CompList, ListTold, ListsHeld};
 use crate::memory::{self, Watch};
 use crate::params::{ParamDescriptor, ParamValue};
+use crate::stay::{Now, Stays};
 use crate::turns::{Turn, Turns};
 use crate::ui::{Rgba, UiAnswer, UiEvent, UiEventKind};
 
@@ -1366,8 +1367,26 @@ pub struct DialogResult {
 /// (PF_AppColorPickerDialog): `None` if they cancel.
 pub type PickColor<'a> = &'a mut dyn FnMut(&str, Rgba) -> Option<Rgba>;
 
+/// A script a plug-in asks for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginScript {
+    /// The script.
+    pub source: String,
+    /// The step of the user's it is a part of, if the plug-in began one.
+    pub step: Option<UndoStep>,
+}
+
+/// What a plug-in does between AEGP_StartUndoGroup and AEGP_EndUndoGroup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoStep {
+    /// Another one for each in its process.
+    pub number: u64,
+    /// What the user is to read in the Edit menu.
+    pub name: String,
+}
+
 /// Runs a script a plug-in asks for while the user uses it ([`Reply::Script`]).
-pub type RunScript<'a> = &'a mut dyn FnMut(&str) -> ScriptOutcome;
+pub type RunScript<'a> = &'a mut dyn FnMut(&PluginScript) -> ScriptOutcome;
 
 /// A request to the runner.
 #[derive(Debug, Serialize, Deserialize)]
@@ -1448,6 +1467,16 @@ pub enum Request {
         /// Changes whenever the project changes.
         stamp: u64,
     },
+    /// The general plug-in `plugin` starts and stays: [`Reply::Stays`], then the runner
+    /// goes on by itself ([`crate::stay`]).
+    Stay {
+        /// Its file.
+        plugin: PathBuf,
+        /// BAE's main window, on Windows ([`Dialog::owner`]).
+        owner: usize,
+    },
+    /// What the plug-ins that stay are told as it changes. No reply.
+    Now(Now),
     /// What the script a plug-in asked to run (a [`Reply::Script`]) gave: its
     /// result as text, or its error.
     ScriptDone {
@@ -1519,13 +1548,15 @@ pub enum Reply {
     Cancelled,
     /// While a command runs: run this ExtendScript (AEGP_ExecuteScript) and
     /// answer [`Request::ScriptDone`].
-    Script {
-        /// The script.
-        source: String,
-    },
+    Script(PluginScript),
     /// While a command runs: the plug-in wants to know of others installed with it.
     /// Answered with [`Request::Answer`].
     Asks(Asked),
+    /// [`Request::Stay`].
+    Stays(Stays),
+    /// On Windows: this window of the plug-in's (an HWND) is to come before BAE's, which
+    /// only the program in front may do. No answer.
+    InFront(usize),
 }
 
 /// What a plug-in may ask about the comp's layers besides where they are:
@@ -2230,8 +2261,8 @@ impl Runner {
                     let picked = pick(&title, color);
                     self.send(&Request::Picked(picked))?;
                 }
-                Reply::Script { source } => {
-                    let (result, stamp) = script(&source);
+                Reply::Script(asked) => {
+                    let (result, stamp) = script(&asked);
                     self.send(&Request::ScriptDone { result, stamp })?;
                 }
                 Reply::DialogFrame(at, scale) => {
@@ -2743,7 +2774,7 @@ impl Runner {
         &mut self,
         active_comp: Option<&CompInfo>,
         stamp: u64,
-        script: &mut dyn FnMut(&str) -> ScriptOutcome,
+        script: RunScript<'_>,
     ) -> Result<u64, RunnerError> {
         self.idle_again = false;
         let mut stamp = stamp;
@@ -2761,9 +2792,9 @@ impl Runner {
                     self.idle_again = true;
                     return Ok(stamp);
                 }
-                Reply::Script { source } => {
+                Reply::Script(asked) => {
                     let result;
-                    (result, stamp) = script(&source);
+                    (result, stamp) = script(&asked);
                     self.send(&Request::ScriptDone { result, stamp })?;
                     reply = self.receive_while(RENDER_TIMEOUT, waits)?;
                 }
@@ -2777,6 +2808,51 @@ impl Runner {
     /// Whether the plug-in asked for more in its last idle time.
     pub fn wants_idle_again(&self) -> bool {
         self.idle_again
+    }
+
+    /// Starts the general plug-in `plugin` as one that stays, `owner` BAE's main window on
+    /// Windows.
+    pub fn stay(&mut self, plugin: &Path, owner: usize) -> Result<Stays, RunnerError> {
+        let request = Request::Stay {
+            plugin: plugin.to_owned(),
+            owner,
+        };
+        match self.exchange(&request, self.load_timeout)? {
+            Reply::Stays(stays) => Ok(stays),
+            other => Err(RunnerError::Failed(format!("unexpected reply {other:?}"))),
+        }
+    }
+
+    /// What the runner says from now on, for somebody else to read ([`crate::stay`]).
+    pub(crate) fn take_replies(&mut self) -> Receiver<io::Result<Vec<u8>>> {
+        std::mem::replace(&mut self.replies, channel().1)
+    }
+
+    /// Sends what has no reply ([`crate::stay`]).
+    pub(crate) fn tell(&mut self, request: &Request) -> Result<(), RunnerError> {
+        self.send(request)
+    }
+
+    /// `message` of a runner nobody asked: `None` for a question it was answered.
+    pub(crate) fn unasked(
+        &mut self,
+        message: io::Result<Vec<u8>>,
+    ) -> Result<Option<Reply>, RunnerError> {
+        match self.answered(message)? {
+            Some(message) => self.reply(message).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Stops it if it takes too much memory ([`crate::memory`]).
+    pub(crate) fn looked_at(&mut self, watch: &mut Watch) -> Result<(), RunnerError> {
+        match watch.look(&self.child) {
+            Some(bytes) => {
+                self.stop("it took too much memory".into());
+                Err(RunnerError::TooMuchMemory(bytes))
+            }
+            None => Ok(()),
+        }
     }
 
     /// `instance` is no longer used.

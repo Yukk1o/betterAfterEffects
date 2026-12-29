@@ -8,7 +8,7 @@
 //   __h.layerInfo(c, l) -> object                    path, name, inPoint, ... (__layerInfo)
 //   __h.compInfo(c) -> object                        name, width, height, ... (__compInfo)
 //   __h.compByName(name) -> number                   comp id or -1
-//   __h.effect(c, l, nameOrIndex) -> object|null     effect path, active and layerControl
+//   __h.effect(c, l, nameOrIndex) -> object|null     effect path, active and layers (its parameters that are one)
 //   __h.param(c, l, effectPath, nameOrIndex) -> string|null   param attr name
 //   __h.puppet(c, l, effectPath) -> object|null      a Puppet effect's engine (legacy) and pins
 //                                                    (path, name, kind, mesh), top first
@@ -1648,9 +1648,10 @@ Layer.prototype = {
       if (effect.puppet && (param === 4 || param === "arap" || param === "ADBE FreePin3 ARAP Group")) return arap();
       var a = __h.param(c, l, p, param);
       if (a == null) throw __noMember(param, "Group");
-      if (effect.layerControl) {
+      // One that is a layer is that layer; None is undefined (AE 26.2.1).
+      if (effect.layers && effect.layers.indexOf(a) >= 0) {
         var index = __h.effectLayer(c, l, p, a, __now);
-        return index < 0 ? null : Layer(c, index);
+        return index < 0 ? undefined : Layer(c, index);
       }
       return __prop(c, l, p, a);
     };

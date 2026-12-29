@@ -24,9 +24,9 @@ bytemuck.workspace = true
 exr.workspace = true
 flate2.workspace = true
 half.workspace = true
-# Radiance HDR, WebP (image-webp) and writing JPEG; PNG / EXR use png / exr
+# Radiance HDR, BMP, WebP (image-webp) and writing JPEG; PNG / EXR use png / exr
 # directly, reading JPEG zune-jpeg.
-image = { workspace = true, features = ["webp", "hdr", "jpeg"] }
+image = { workspace = true, features = ["webp", "hdr", "jpeg", "bmp"] }
 parking_lot.workspace = true
 png.workspace = true
 serde.workspace = true
@@ -66,6 +66,9 @@ objc2-core-media = { workspace = true, features = ["CMBase", "CMBlockBuffer", "C
 objc2-core-video = { workspace = true, features = ["CVBase", "CVBuffer", "CVImageBuffer", "CVMetalTexture", "CVMetalTextureCache", "CVPixelBuffer", "CVPixelBufferPool", "CVPixelFormatDescription", "CVReturn", "objc2-metal"] }
 objc2-video-toolbox = { workspace = true, features = ["VTCompressionProperties", "VTCompressionSession", "VTDecompressionSession", "VTErrors", "VTVideoEncoderList", "objc2-core-media", "objc2-core-video"] }
 objc2-metal = { workspace = true, features = ["MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_Threading"] }
 
 # Test fixtures: movies are written with AVAssetWriter (no binary files in git).
 [target.'cfg(target_vendor = "apple")'.dev-dependencies]

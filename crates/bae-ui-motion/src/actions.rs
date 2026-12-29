@@ -2805,7 +2805,7 @@ fn camera_focus(cx: &mut PanelContext<'_>, session: &SharedSession, id: &str) {
 }
 
 /// File ▸ New ▸ New Folder: an “Untitled N” folder in the folder selected in
-/// the Project panel, else at the top level (AE).
+/// the Project panel, else at the top level, selected and its name ready to be typed (AE).
 pub(crate) fn new_folder(cx: &mut PanelContext<'_>, session: &SharedSession) {
     use crate::project::{ItemKind, item_kind};
     let parent = session
@@ -2826,6 +2826,10 @@ pub(crate) fn new_folder(cx: &mut PanelContext<'_>, session: &SharedSession) {
     if let Some(folder) = &parent {
         params["parent"] = json!(folder);
     }
+    session.lock().expect(crate::session::Pending::NewItems {
+        before: bae_motion::items::items(cx.stage),
+        rename: true,
+    });
     cx.invoke_with("folder.create", params);
     cx.open_panel("project");
 }
@@ -3091,11 +3095,7 @@ pub(crate) fn act(inv: &Invocation, cx: &mut PanelContext<'_>, session: &SharedS
         return true;
     }
     if id == ids::CLOSE_ALL {
-        let comps = session.lock().open_comps.clone();
-        let mut s = session.lock();
-        for c in &comps {
-            s.close_comp(c);
-        }
+        session.lock().close_shown_comp(true);
         return true;
     }
     if id == ids::TRACK_MASK {
@@ -5832,6 +5832,10 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     ("Copy with Property Links", "带属性链接复制"),
     ("Copy with Relative Property Links", "带相对属性链接复制"),
     ("Manage Effects...", "管理效果..."),
+    (
+        "Find More in the Plug-in Market...",
+        "在插件市场里找更多...",
+    ),
     ("Browse Presets...", "浏览预设..."),
     ("Save Animation Preset...", "保存动画预设..."),
     ("Apply Animation Preset...", "应用动画预设..."),

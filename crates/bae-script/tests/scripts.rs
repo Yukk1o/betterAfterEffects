@@ -3804,6 +3804,48 @@ fn layers_with_sound_have_audio_levels() {
             [-6.0, -3.0]
         ])
     );
+    // A script has the right side first, as AE stores it; BAE, its mix and expressions the left.
+    let levels = |fx: &Fx| {
+        let layer = fx.stage.prim(&layer).unwrap();
+        layer.attr("audio:levels").cloned().unwrap()
+    };
+    assert_eq!(levels(&fx).value, Some(Value::Vec2([-3.0, -6.0])));
+    let keys = "var p = s.audio.audioLevels, e = function (n) { return new KeyframeEase(0, n); }; \
+                p.setValueAtTime(0, [0, -48]); p.setValueAtTime(1, [-12, 0]); \
+                p.setTemporalEaseAtKey(1, [e(20), e(70)], [e(20), e(70)]); var o = p.keyOutTemporalEase(1); \
+                p.setValueAtKey(2, [-9, -3]); p.setValuesAtTimes([2, 3], [[-1, -2], [-3, -4]]); \
+                [p.keyValue(1), p.valueAtTime(1, true), p.valueAtTime(1, false), p.keyValue(3), p.keyValue(4), \
+                 o[0].influence, o[1].influence]";
+    assert_eq!(
+        fx.ok(&format!("{look} {keys}")),
+        json!([
+            [0.0, -48.0],
+            [-9.0, -3.0],
+            [-9.0, -3.0],
+            [-1.0, -2.0],
+            [-3.0, -4.0],
+            20.0,
+            70.0
+        ])
+    );
+    let stored = levels(&fx).keyframes;
+    let first = stored.values().next().unwrap();
+    assert_eq!(first.value, Value::Vec2([-48.0, 0.0]));
+    let of: Vec<f64> = first.ease_out.iter().map(|e| e.influence).collect();
+    assert_eq!(of, [70.0, 20.0]);
+    // An expression has the left first, and so has a command (an agent's `attr.set`).
+    fx.ok(&format!(
+        "{look} var p = s.audio.audioLevels; while (p.numKeys) p.removeKey(1); p.setValue([0, -48]);"
+    ));
+    let set = serde_json::json!({"path": layer, "attr": "audio:levels", "value": Value::Vec2([-20.0, -5.0])});
+    let reg = CommandRegistry::with_builtins();
+    reg.execute(&mut fx.stage, &author, "attr.set", set)
+        .unwrap();
+    let read = "var p = s.audio.audioLevels, v = [p.value]; p.expression = '[value[0], -1]'; v.push(p.value); v";
+    assert_eq!(
+        fx.ok(&format!("{look} {read}")),
+        json!([[-5.0, -20.0], [-1.0, -20.0]])
+    );
 }
 
 /// What is on now: `active` follows the time, the eye and the solo switches,

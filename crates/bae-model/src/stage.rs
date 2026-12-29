@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::attr::AttrSpec;
 use crate::compose::PrimView;
 use crate::error::{ModelError, Result};
 use crate::event::{Change, EditNote, EventOrigin, StageEvent};
@@ -114,6 +115,8 @@ pub struct Stage {
     /// What the step under way changed of that.
     pub(crate) step: Vec<Change>,
     pub(crate) kept: std::sync::Mutex<Kept>,
+    /// The revision at which nothing was left to complete ([`Stage::has_parts`]).
+    pub(crate) whole_at: AtomicU64,
     /// New layers get their numbers from a look at the whole project, to compare with.
     #[cfg(test)]
     pub(crate) looks_anew: bool,
@@ -289,6 +292,7 @@ impl Stage {
             settled: 0,
             step: Vec::new(),
             kept: Default::default(),
+            whole_at: AtomicU64::new(0),
             #[cfg(test)]
             looks_anew: false,
         })
@@ -970,13 +974,14 @@ impl Stage {
     /// another name closed the project before they could join them (see
     /// [`Stage::join_left_twins`]).
     pub fn has_twins(&self) -> bool {
-        self.sublayers.values().any(Sublayer::has_twins)
+        self.sublayers.values().any(Sublayer::has_twins) || self.has_parts()
     }
 
     /// Joins folders, and opinions on a prim, that there are twice in a
     /// sublayer: until then what is in one of them is in no comp and on no
     /// layer. Their makers' computers do that when they get the other's; this
     /// is for a while later, by anybody who may edit. Several may do it at once.
+    /// Likewise what an older version of BAE left half said ([`Stage::made_whole`]).
     pub fn join_left_twins(&mut self) -> Option<StageEvent> {
         self.end_preview();
         let (mut changes, mut sublayers) = (Vec::new(), Vec::new());
@@ -988,6 +993,7 @@ impl Stage {
                 changes.extend(joined);
             }
         }
+        changes.extend(self.fill_parts(&mut sublayers));
         (!changes.is_empty()).then(|| {
             self.publish(StageEvent {
                 origin: EventOrigin::Remote,
@@ -1412,7 +1418,48 @@ impl Transaction<'_> {
                 self.record_cover(&target, &path, &attr)?;
             }
         }
-        self.apply_to(&target, op)
+        // (A whole attribute, given or taken back, needs nothing of what is below.)
+        let of = edited_attr(&op).filter(|_| !matches!(op, Op::SetAttr { .. }));
+        let Some((path, attr)) = of.map(|(p, a)| (p.clone(), a.to_owned())) else {
+            return self.apply_to(&target, op);
+        };
+        if !self.begin_as_shown(&target, &path, &attr)? {
+            return self.apply_to(&target, op);
+        }
+        self.apply_to(&target, op)?;
+        if self.says(&target, &path, &attr).is_none() {
+            // The last of it was taken away: that there is nothing.
+            let spec = Some(AttrSpec::nothing());
+            self.apply_to(&target, Op::SetAttr { path, attr, spec })?;
+        }
+        Ok(())
+    }
+
+    /// What `sublayer` itself says about the attribute.
+    fn says(&self, sublayer: &SublayerId, path: &PrimPath, attr: &str) -> Option<&AttrSpec> {
+        self.stage.sublayers.get(sublayer)?.attr(path, attr)
+    }
+
+    /// An edit of a part of what a weaker sublayer says about the attribute (one
+    /// keyframe, the expression over a value) is an edit of all of it: what
+    /// `target` says takes its place as a whole. So it begins with that. Whether
+    /// something is said below.
+    fn begin_as_shown(&mut self, target: &SublayerId, path: &PrimPath, attr: &str) -> Result<bool> {
+        let stack = self.stage.layer_stack().iter();
+        let mut below = stack.skip_while(|id| *id != target).skip(1);
+        let below = below.find_map(|id| self.says(id, path, attr));
+        let begin = match self.says(target, path, attr) {
+            Some(own) if own.is_nothing() => Some(None),
+            Some(_) => self.stage.made_whole(target, path, attr).map(Some),
+            None => below.filter(|b| !b.is_nothing()).cloned().map(Some),
+        };
+        let below = below.is_some();
+        if let Some(spec) = begin {
+            self.ensure_spec_in(target, path)?;
+            let (path, attr) = (path.clone(), attr.to_owned());
+            self.apply_to(target, Op::SetAttr { path, attr, spec })?;
+        }
+        Ok(below)
     }
 
     /// When `proposal` has no opinion on `path`.`attr` yet: the fingerprint
@@ -1512,7 +1559,9 @@ impl Transaction<'_> {
             .get(&strongest)
             .and_then(|l| l.spec(path))
             .and_then(|spec| spec.attrs.get(attr))
+            .filter(|spec| !spec.is_nothing())
             .cloned();
+        let spec = self.stage.made_whole(&strongest, path, attr).or(spec);
         self.ensure_spec_in(target, path)?;
         self.apply_to(
             target,

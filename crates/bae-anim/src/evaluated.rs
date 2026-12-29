@@ -238,7 +238,8 @@ impl EvaluatedLayer {
                 LayerSource::Asset { info, .. } => info.kind == "vector",
                 LayerSource::None => false,
             };
-        bae_model::effect::effects_in_comp_space(self.kind.as_str(), collapsed)
+        let adjustment = self.switches.adjustment || self.kind == LayerKind::Adjustment;
+        bae_model::effect::effects_in_comp_space(self.kind.as_str(), collapsed, adjustment)
     }
 
     /// Effect points to composition pixels. A shape or text raster has

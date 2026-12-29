@@ -25,14 +25,17 @@ TESTS = [
     ("presets", "eyes", 10, []),
     ("quiet_scripts", "eyes", 10, []),
     ("own_folders", "eyes", 15, []),
+    ("import_from_ae", "eyes", 15, []),
     ("found_not_used", "eyes", 15, []),
     ("auto_save", "eyes", 25, []),
     ("h265", "eyes", 25, []),
     ("panel_checks", "eyes", 5, []),
     ("covered_panel", "eyes", 10, []),
+    ("docked_panel", "eyes", 20, []),
     ("fill_expressions", "eyes", 10, []),
     ("solid_color", "eyes", 8, []),
     ("behind_others", "eyes", 8, []),
+    ("plugin_market", "eyes", 15, []),
 ]
 
 

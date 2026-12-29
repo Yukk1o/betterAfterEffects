@@ -12,6 +12,7 @@
 // builds everywhere: the AE shortcut sweep runs on both CI platforms.
 #[cfg(test)]
 mod acceptance;
+mod ae_import;
 mod agent_feed;
 mod agent_host;
 mod agent_render;
@@ -25,6 +26,7 @@ mod expr_corpus;
 mod file_association;
 mod files;
 mod folders;
+mod graphics_card;
 mod headless;
 mod i18n;
 mod illustrator_link;
@@ -205,11 +207,15 @@ fn assemble_modules(mut builder: AppBuilder) -> AppBuilder {
         // `script.run`: AE-style scripts (File > Scripts, `bae --headless`, MCP).
         // Plugin host: `bae plugin check|list`; plugin effects in the app registries.
         .add_module(bae_plugin::PluginModule)
+        // `bae plugin install|remove|enable|disable|info|pack`.
+        .add_module(bae_market::MarketModule)
         .add_module(shell::ShellModule)
         // Motion workspace panels (project, composition, timeline …).
         .add_module(bae_ui_motion::MotionUiModule)
         // Window ▸ Version History, File ▸ Save Version….
-        .add_module(bae_ui_collab::CollabUiModule);
+        .add_module(bae_ui_collab::CollabUiModule)
+        // Window ▸ Plug-in Market….
+        .add_module(bae_ui_market::MarketUiModule);
     // Layer sources drawn by other workstreams (05: shape and text layers), used by the
     // renderer and `bae render`.
     if let Err(error) = builder.register_arc::<dyn bae_render::SourceProvider>(

@@ -417,6 +417,13 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     ("Composite", "合成"),
     ("Fill Rule", "填充规则"),
     ("Miter Limit", "尖角限制"),
+    // Shape operators (AE 26.2.1).
+    ("Trim Multiple Shapes", "修剪多重形状"),
+    ("Copies", "副本"),
+    ("Copy Offset", "复制偏移"),
+    ("Start Opacity", "起始点不透明度"),
+    ("End Opacity", "结束点不透明度"),
+    ("Ridges per segment", "每段的背脊"),
     ("Add:", "添加:"),
     ("Property", "属性"),
     ("Selector", "选择器"),

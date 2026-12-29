@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+mod moments;
 mod sound;
 use sound::Sound;
 
@@ -149,6 +150,13 @@ pub struct Playback {
     /// Options of this run instead of its shortcut's (Composition ▸ Preview
     /// ▸ Audio).
     options: Option<Box<PreviewOptions>>,
+}
+
+/// How a preview plays ([`Session::run`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Run {
+    shortcut: PreviewShortcut,
+    options: PreviewOptions,
 }
 
 /// Longest the clock waits for playback's first frame (a cold start).
@@ -550,8 +558,9 @@ pub enum Pending {
         parents: Vec<PrimPath>,
         before: Vec<PrimPath>,
     },
-    /// Select the project items a command adds: those not in `before`.
-    NewItems { before: Vec<PrimPath> },
+    /// Select the project items a command adds: those not in `before`. `rename`: the one that
+    /// comes is shown with its name ready to be typed over.
+    NewItems { before: Vec<PrimPath>, rename: bool },
     /// Keep these keys selected although they do not exist yet: the selection
     /// already names where a queued command (a keyframe drag) puts them, and
     /// panels drawn before it runs must not drop them (#551).
@@ -602,6 +611,7 @@ pub struct Session {
     pub(crate) mini_flow_options: crate::timeline::navigation::FlowOptions,
     pub(crate) mini_flow: Option<crate::timeline::navigation::MiniFlow>,
     times: HashMap<PrimPath, Time>,
+    moments: moments::Moments,
     pub selected_layers: Vec<PrimPath>,
     pub selected_keys: Vec<KeyRef>,
     /// Properties selected in the timeline outline (`path`, `attr`).
@@ -933,6 +943,7 @@ impl Session {
             comp_flow: _,
             mini_flow: _,
             times: _,
+            moments: _,
             selected_layers: _,
             selected_keys: _,
             selected_props: _,
@@ -1086,6 +1097,18 @@ impl SharedSession {
         };
         shared.lock().output_devices = Arc::new(devices);
         let mut config = shared.lock().output_config.clone();
+        // One that does not follow the default device by itself, and is that still.
+        let named = {
+            let s = shared.lock();
+            let output = s.output.as_ref().filter(|output| !output.device_lost());
+            output.and_then(|output| output.by_name().cloned())
+        };
+        if config.device_id == "system_default"
+            && named.is_some_and(|device| bae_media::playback::is_default(&device))
+        {
+            shared.lock().opening_audio = false;
+            return Ok(());
+        }
         drop(shared);
         loop {
             let device = bae_media::playback::AudioOutput::open_with(&config);
@@ -1104,7 +1127,12 @@ impl SharedSession {
                     output.set_gain(10.0_f32.powf(s.master_db / 20.0));
                     let previous = s.output.replace(output);
                     s.mix_revision = None;
+                    if let Some(pb) = &mut s.playback {
+                        // (What it says of the sound is of the other device.)
+                        pb.sound = None;
+                    }
                     s.retry_audio_after = None;
+                    s.no_sound_said = false;
                     drop(s);
                     drop(previous);
                     Ok(())
@@ -1168,7 +1196,8 @@ impl SharedSession {
     }
 
     /// Opens the output device on its own thread (OS negotiation may block). It
-    /// needs no GPU. Does nothing while a device is open or opening.
+    /// needs no GPU. Does nothing while a device is open or opening, unless the sound may
+    /// have to go to another one ([`plays_on`]).
     pub(crate) fn start_audio(&self) {
         self.start_audio_for(None);
     }
@@ -1178,11 +1207,7 @@ impl SharedSession {
     fn start_audio_for(&self, heard: Option<bae_ui::Actions>) {
         {
             let mut s = self.lock();
-            if s.opening_audio
-                || s.output
-                    .as_ref()
-                    .is_some_and(|output| !output.device_lost())
-            {
+            if s.opening_audio || s.output.as_ref().is_some_and(plays_on) {
                 return;
             }
             s.opening_audio = true;
@@ -1219,7 +1244,10 @@ impl SharedSession {
     pub(crate) fn retry_audio_for(&self, cx: &bae_ui::PanelContext<'_>, info: &CompInfo) {
         let silent = {
             let s = self.lock();
-            s.is_playing() || s.no_sound_said || s.output.is_some() || !s.preview_options().audio
+            s.is_playing()
+                || s.no_sound_said
+                || s.output.as_ref().is_some_and(plays_on)
+                || !s.preview_options().audio
         };
         let heard = cx.resources.get::<bae_ui::Actions>().filter(|_| !silent);
         let files = crate::footage_status::found(cx.resources);
@@ -1243,16 +1271,39 @@ impl SharedSession {
             match s.retry_audio_after {
                 Some(at) => Instant::now() >= at,
                 // Never opened or lost: open it now rather than wait for a failure.
-                None => s
-                    .output
-                    .as_ref()
-                    .is_none_or(bae_media::playback::AudioOutput::device_lost),
+                None => !s.output.as_ref().is_some_and(plays_on),
             }
         };
         if needed {
             self.start_audio_for(heard);
         }
     }
+
+    /// Every frame: the device of a preview that plays went away (a headset switched off or
+    /// taken by a phone, another one plugged in). It is opened again, and the sound comes back by itself.
+    pub fn keep_sound(&self) {
+        let gone = {
+            let s = self.lock();
+            let lost = |output: &bae_media::playback::AudioOutput| {
+                output.watch();
+                output.device_lost()
+            };
+            // (Without any device there is nothing to try every two seconds.)
+            s.is_playing()
+                && s.output
+                    .as_ref()
+                    .map_or(!s.output_devices.outputs.is_empty(), lost)
+        };
+        if gone {
+            self.retry_audio();
+        }
+    }
+}
+
+/// Whether the sound goes where it should: the device is there, and is the default one if that
+/// was asked for (one opened by its name does not follow it: looked at each time).
+fn plays_on(output: &bae_media::playback::AudioOutput) -> bool {
+    !output.device_lost() && output.by_name().is_none()
 }
 
 /// Module setup already started the device. As the first warm-up task this
@@ -1594,7 +1645,7 @@ impl Session {
 
     fn update_time(&mut self, info: &CompInfo, t: Time) -> Time {
         let at = info.playhead_time(t);
-        self.times.insert(info.path.clone(), at);
+        self.put_time(&info.path, at);
         at
     }
 
@@ -1648,17 +1699,34 @@ impl Session {
         self.open_comp(&comp);
     }
 
-    /// Close a timeline tab.
+    /// Close a timeline tab. The one that takes its place comes to the front, else the one
+    /// before it (AE).
     pub fn close_comp(&mut self, comp: &PrimPath) {
+        let at = self.open_comps.iter().position(|c| c == comp);
         self.open_comps.retain(|c| c != comp);
         if self.active_comp.as_ref() == Some(comp) {
             self.mini_flow = None;
-            self.active_comp = self.open_comps.last().cloned();
+            let next = at.and_then(|at| self.open_comps.get(at));
+            self.active_comp = next.or(self.open_comps.last()).cloned();
             self.selected_layers.clear();
             self.selected_keys.clear();
             self.selected_props.clear();
             self.stop();
         }
+    }
+
+    /// File ▸ Close with the Timeline or the Composition panel in front (AE): the comp shown
+    /// there closes, with `every` all of them. `false` when none is open: then it is the
+    /// panel itself that closes.
+    pub fn close_shown_comp(&mut self, every: bool) -> bool {
+        let Some(shown) = self.active_comp.clone() else {
+            return false;
+        };
+        if every {
+            self.open_comps.clear();
+        }
+        self.close_comp(&shown);
+        true
     }
 
     /// Select something once a command has created it.
@@ -1682,6 +1750,7 @@ impl Session {
     /// Drop references to prims that no longer exist and resolve pending items.
     /// Called once per frame by the panels (cheap).
     pub fn sync(&mut self, stage: &Stage) {
+        self.follow_moved(stage);
         if let Some((revision, at)) = self.key_preview.as_ref().and_then(|k| k.committed)
             && (stage.revision() != revision || at.elapsed() > Duration::from_millis(500))
         {
@@ -1711,13 +1780,17 @@ impl Session {
                 }
                 continue;
             }
-            if let Pending::NewItems { before } = &what {
+            if let Pending::NewItems { before, rename } = &what {
                 let mut added = bae_motion::items::items(stage);
                 added.retain(|i| !before.contains(i));
                 // (Not what is in an added folder.)
                 let all = added.clone();
                 added.retain(|i| !i.ancestors().any(|a| a != *i && all.contains(&a)));
                 if !added.is_empty() {
+                    if *rename {
+                        self.rename_item = added.first().cloned();
+                        self.reveal_in_project.clone_from(&self.rename_item);
+                    }
                     self.selected_items = added;
                 } else if age < PENDING_FRAMES {
                     self.pending.push((what, age + 1));
@@ -2026,6 +2099,29 @@ impl Session {
         self.playback.is_some()
     }
 
+    /// How the preview that plays does it, to go on with it later ([`Self::play_on`]).
+    pub(crate) fn run(&self) -> Option<Run> {
+        let shortcut = self.playback.as_ref()?.shortcut;
+        let options = self.preview_options().clone();
+        Some(Run { shortcut, options })
+    }
+
+    /// Plays from the current time as `run` did, unless something plays.
+    pub(crate) fn play_on(&mut self, cx: &bae_ui::PanelContext<'_>, info: &CompInfo, run: Run) {
+        if self.is_playing() {
+            return;
+        }
+        let selected = std::mem::replace(&mut self.preview.selected, run.shortcut);
+        self.next_options = Some(PreviewOptions {
+            from_current: true,
+            cache_before: false,
+            ..run.options
+        });
+        self.preview(cx, info);
+        self.next_options = None;
+        self.preview.selected = selected;
+    }
+
     /// While playing: up to which frame, counted from the first and across
     /// loops, the pictures have reached the window.
     pub fn preview_pictures(&self) -> Option<u64> {
@@ -2078,7 +2174,7 @@ impl Session {
             .max(1e-3);
         let options = self.next_options.take().map(Box::new);
         let started = Instant::now();
-        self.times.insert(info.path.clone(), from);
+        self.put_time(&info.path, from);
         let frame = info.frame_rate.time_to_frame(from);
         self.playback = Some(Playback {
             shortcut: self.preview.selected,
@@ -2412,7 +2508,7 @@ impl Session {
         let range = pb.range;
         let at = pb.rate.frame_to_time(pb.start);
         let at = if range.contains(at) { at } else { range.start };
-        self.times.insert(info.path.clone(), at);
+        self.put_time(&info.path, at);
         self.restart_clock(at);
         self.audio_clock = self.sound_clocks(info) && self.cue_sound(Duration::ZERO);
     }
@@ -2513,7 +2609,10 @@ impl Session {
     /// the device played the range to its end.
     fn follow_sound(&mut self, now: Instant) -> bool {
         let repeat = self.preview_options().repeat;
-        let (Some(output), Some(pb)) = (&self.output, self.playback.as_mut()) else {
+        // One that went away says it is at the end: the clock goes on without it, until
+        // [`SharedSession::keep_sound`] has another one.
+        let output = self.output.as_ref().filter(|o| !o.device_lost());
+        let (Some(output), Some(pb)) = (output, self.playback.as_mut()) else {
             return false;
         };
         let clock = pb.clock(now);
@@ -2642,8 +2741,9 @@ impl Session {
         // Skip: only every (skip + 1)th frame is shown.
         let step = i64::from(skip) + 1;
         let shown = pb.frame - (pb.frame - pb.start).rem_euclid(step);
-        self.times
-            .insert(pb.comp.clone(), pb.rate.frame_to_time(shown.max(first)));
+        let at = pb.rate.frame_to_time(shown.max(first));
+        self.times.insert(pb.comp.clone(), at);
+        self.moments.moved(&pb.comp, at);
         if ended {
             stats.dropped += (previous_ordinal + until_end).saturating_sub(stats.next_source);
             self.stop();

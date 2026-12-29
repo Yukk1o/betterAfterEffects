@@ -198,7 +198,7 @@ pub fn failure_notice(error: &bae_model::CommandError) -> String {
 /// it, or that a stronger sublayer hides their edit. Empty when it says
 /// nothing.
 pub fn edit_notice(stage: &bae_model::Stage, notes: &[bae_model::EditNote]) -> String {
-    use bae_model::EditNote;
+    use bae_model::{EditNote, PrimPath, PrimType};
     let name = |path, attr| bae_ui_motion::attr_display_name(stage, path, attr);
     // Notes of one kind about proposals: the first one named, the rest counted.
     let about_proposal = |pick: fn(&EditNote) -> bool, one: &str, more: &str| {
@@ -216,7 +216,7 @@ pub fn edit_notice(stage: &bae_model::Stage, notes: &[bae_model::EditNote]) -> S
                     attr,
                     proposal,
                 } => Some((path, attr, proposal)),
-                EditNote::Hidden { .. } | EditNote::Adjusted { .. } => None,
+                _ => None,
             })
             .collect();
         let (path, attr, proposal) = picked.first()?;
@@ -261,8 +261,39 @@ pub fn edit_notice(stage: &bae_model::Stage, notes: &[bae_model::EditNote]) -> S
                 .replace("{count}", &(hidden.len() - 1).to_string()),
         )
     };
-    taken.or_else(kept).or_else(hidden).unwrap_or_default()
+    let stayed = || {
+        let (holds, used) = notes.iter().find_map(|n| match n {
+            EditNote::Stayed { holds, used, .. } => Some((holds, used)),
+            _ => None,
+        })?;
+        let are = |paths: &[PrimPath], t: &PrimType| {
+            let prims = paths.iter().filter_map(|p| stage.prim(p));
+            prims.filter(|v| v.is_a(t)).count()
+        };
+        let in_comps = are(holds, &PrimType::COMP);
+        let (text, count) = if in_comps > 0 {
+            (STAYED[0], in_comps)
+        } else if !holds.is_empty() {
+            (STAYED[1], holds.len())
+        } else {
+            (STAYED[2], used.len())
+        };
+        Some(tr(text).replace("{count}", &count.to_string()))
+    };
+    taken
+        .or_else(kept)
+        .or_else(stayed)
+        .or_else(hidden)
+        .unwrap_or_default()
 }
+
+/// What stays of a rejected proposal: comps with something of the user's in them,
+/// layers they changed, what they use.
+pub(crate) const STAYED: [&str; 3] = [
+    "Comps kept, since something of yours is in them: {count}",
+    "Layers kept, since you changed them: {count}",
+    "Items kept, since you use them: {count}",
+];
 
 /// The action of [`edit_notice`]'s text when it says edits are hidden under
 /// other sublayers and the user may write them: “Edit in That Layer” moves
@@ -276,7 +307,10 @@ pub fn edit_notice_action(
 ) -> Option<NoticeAction> {
     use bae_model::EditNote;
     // The notice names a take-over or a kept value first; then this is not it.
-    let other = |n: &EditNote| !matches!(n, EditNote::Hidden { .. } | EditNote::Adjusted { .. });
+    let other = |n: &EditNote| {
+        use EditNote::{Adjusted, Animated, Hidden};
+        !matches!(n, Hidden { .. } | Adjusted { .. } | Animated { .. })
+    };
     if !writable || notes.iter().any(other) {
         return None;
     }
@@ -314,6 +348,10 @@ pub fn plugin_notice_template(kind: bae_plugin::NoticeKind) -> &'static str {
         K::TooMuchMemory => {
             "{plugin} took {detail} of memory and was stopped before the computer ran out: try \
              smaller settings."
+        }
+        K::TooSlow => {
+            "“{detail}” takes too long on this graphics card and could hang the computer. Its \
+             plug-in was switched off: Window > Plug-in Market > Installed."
         }
         K::Says => "{plugin} says: {detail}",
         K::NoOwnBlur => {
@@ -414,6 +452,11 @@ pub(crate) fn hardware_information(
     }
 }
 
+/// Preferences ▸ Startup & Repair ▸ Import from After Effects....
+const IMPORT_FROM_AE: &str = "startup_repair.import_from_ae";
+/// Parameter of `app.import_from_ae`: the last import is put back, once that was asked.
+const PUT_BACK: &str = "put_back";
+
 /// The workbench plus shell-owned windows.
 pub struct Workspace {
     workbench: Workbench,
@@ -422,6 +465,8 @@ pub struct Workspace {
     /// Preferences (app resource `Arc<PrefsStore>`; in memory when absent).
     prefs: Arc<bae_prefs::PrefsStore>,
     settings: bae_ui::settings::SettingsDialog,
+    /// The names of the graphics cards, and that of the one in use.
+    graphics_cards: (Vec<String>, String),
     audio_page_visible: bool,
     /// AE's Crash Repair Options at the launch after a crash.
     crash_repair: Option<super::crash_repair::CrashRepair>,
@@ -430,10 +475,18 @@ pub struct Workspace {
     start_after_crash_repair: bool,
     /// Home's Recent list, read when Home opens.
     home_rows: Option<Vec<super::home::Row>>,
+    /// The After Effects whose settings Home offers to import, once looked for.
+    ae_to_offer: Option<Option<String>>,
     /// A project is open or being opened / imported: Home no longer shows.
     project_requested: bool,
     /// AE's Clear Disk Cache / Clear 3D Cache question before a purge.
     clear_cache: Option<super::clear_cache::ClearCache>,
+    /// Import from After Effects.
+    ae_import: Option<crate::ae_import::Window>,
+    /// It is to be opened in the next frame.
+    ae_import_asked: bool,
+    /// The last import is to be put back whatever goes with it: the user was asked.
+    ae_put_back_asked: bool,
     /// Requests for the shell from the workspace's own dialogs (answered with
     /// the Preferences buttons' requests).
     host_requests: Vec<String>,
@@ -441,6 +494,10 @@ pub struct Workspace {
     aep_query: bool,
     /// The page Preferences showed last.
     settings_page: Option<&'static str>,
+    /// The first start with performance levels asks for one.
+    first_level: Option<super::performance::FirstLevel>,
+    /// Who has the graphics card's memory, on Preferences' page of it.
+    card_memory: super::card_memory::CardMemory,
     /// AE-style alerts in turn (the first shows), over everything else.
     alerts: std::collections::VecDeque<PendingAlert>,
     /// New versions of BAE; none in tests and where nobody looks.
@@ -500,13 +557,20 @@ impl Workspace {
             home: false,
             audio_page_visible: false,
             crash_repair: None,
+            graphics_cards: Default::default(),
             start_after_crash_repair: false,
             home_rows: None,
+            ae_to_offer: None,
             project_requested: false,
             clear_cache: None,
+            ae_import: None,
+            ae_import_asked: false,
+            ae_put_back_asked: false,
             host_requests: Vec::new(),
             aep_query: false,
             settings_page: None,
+            first_level: None,
+            card_memory: Default::default(),
             alerts: std::collections::VecDeque::new(),
             updates: None,
             busy: None,
@@ -531,6 +595,7 @@ impl Workspace {
                     crate::file_association::SET_BAE,
                     crate::file_association::RESTORE_AE,
                     bae_ui::settings::IMPORT_SKIN,
+                    IMPORT_FROM_AE,
                     bae_ui::settings::EXPORT_SKIN,
                     crate::updates::CHECK_NOW,
                     super::downloads::BUTTONS[0],
@@ -560,11 +625,27 @@ impl Workspace {
         state.show(&mut self.settings);
     }
 
+    /// The graphics cards Preferences offer.
+    pub fn set_graphics_cards(&mut self, gpu: &bae_gpu::GpuContext) {
+        let mut names: Vec<String> = Vec::new();
+        for card in gpu.available_adapters() {
+            let software = card.device_type == bae_gpu::wgpu::DeviceType::Cpu;
+            if !software && !names.contains(&card.name) {
+                names.push(card.name.clone());
+            }
+        }
+        self.graphics_cards = (names, gpu.adapter_info().name.clone());
+    }
+
     /// Opens Preferences (macOS: Settings) on `page` (`general`, …).
     pub fn show_settings(&mut self, page: Option<&str>) {
         let current = self.prefs.current();
-        self.settings
-            .set_gpu_memory(bae_media::gpu_memory().map(|m| (m.budget, m.total)));
+        self.settings.set_levels(bae_ui::settings::Levels {
+            automatic: bae_gpu::level::automatic().key(),
+            details: bae_host::prefs::level_details,
+        });
+        let (cards, used) = &self.graphics_cards;
+        self.settings.set_graphics_cards(cards.clone(), used);
         self.settings.open(page, &current);
         // The default app for .aep files may have changed meanwhile.
         self.aep_query = true;
@@ -627,6 +708,10 @@ impl Workspace {
                 self.workbench.reset_coachmarks();
                 return false;
             }
+            if id == IMPORT_FROM_AE {
+                self.ae_import_asked = true;
+                return false;
+            }
             if id == crate::updates::CHECK_NOW {
                 self.check_for_updates();
                 return false;
@@ -686,6 +771,7 @@ impl Workspace {
             || !self.alerts.is_empty()
             || self.crash_repair.is_some()
             || self.clear_cache.is_some()
+            || self.ae_import.is_some()
             || self.workbench.modal_open(resources)
             || self.settings.is_open()
     }
@@ -725,10 +811,189 @@ impl Workspace {
         pending.then.get_mut(chosen).and_then(Option::take)
     }
 
+    /// Asks whether the last import is to be put back though that takes `lost` away.
+    fn ask_before_put_back(&mut self, lost: String) {
+        use bae_ui::dialog::{Alert, AlertButton, AlertKind};
+        let buttons = vec![
+            AlertButton::new(tr("Put Back")).default(),
+            AlertButton::new(tr("Cancel")).cancel(),
+        ];
+        let id = bae_ui::action::ids::IMPORT_FROM_AE;
+        let sure = Invocation::with_params(id, serde_json::json!({ PUT_BACK: true }));
+        self.alert(PendingAlert {
+            alert: Alert::new(AlertKind::Warning, lost, buttons),
+            then: vec![Some(sure), None],
+        });
+    }
+
+    /// Opens "Import from After Effects".
+    fn open_ae_import(&mut self, ctx: &egui::Context, resources: &Resources) {
+        if self.ae_import.is_some() {
+            return;
+        }
+        // (A test does not depend on the AE of the computer it runs on.)
+        let all = match cfg!(test) {
+            true => Vec::new(),
+            false => bae_host::ae_prefs::on_this_computer(),
+        };
+        let last = Self::ae_imports(resources).and_then(|r| r.last());
+        let kind = crate::ae_import::Kind::Workspaces;
+        let window = crate::ae_import::Window::new(all, kind, last.map(|i| i.from), ctx);
+        self.ae_import = Some(window);
+        self.dismiss_home();
+    }
+
+    fn ae_imports(resources: &Resources) -> Option<crate::ae_import::Records> {
+        let dirs = resources.get::<bae_platform::AppDirs>()?;
+        Some(crate::ae_import::Records::new(dirs))
+    }
+
+    /// "Import from After Effects", while it is open.
+    fn show_ae_import(&mut self, ctx: &egui::Context, resources: &Resources) {
+        use crate::ae_import::{self, Answer};
+        if std::mem::take(&mut self.ae_import_asked) {
+            self.open_ae_import(ctx, resources);
+        }
+        let sure = std::mem::take(&mut self.ae_put_back_asked);
+        let Some(window) = &mut self.ae_import else {
+            return;
+        };
+        let shown = window.show(ctx, &self.workbench, &self.prefs);
+        let Some(answer) = sure.then_some(Answer::PutBack).or(shown) else {
+            return;
+        };
+        let before = self.prefs.current();
+        let records = Self::ae_imports(resources);
+        let last = || Some(records.as_ref()?.last()?.from);
+        match answer {
+            Answer::Close => self.ae_import = None,
+            Answer::ChooseFolder => self.host_requests.push(ae_import::CHOOSE_FOLDER.to_owned()),
+            Answer::Import => {
+                let (workbench, prefs) = (&mut self.workbench, &self.prefs);
+                let done = ae_import::run(window, workbench, prefs, resources, records.as_ref());
+                window.finish(done, last());
+                self.no_ae_offer();
+            }
+            Answer::PutBack => {
+                let Some(records) = &records else {
+                    return;
+                };
+                let lost = ae_import::lost_by_put_back(&self.workbench, records);
+                if let Some(lost) = lost.filter(|_| !sure) {
+                    self.ask_before_put_back(lost);
+                    ctx.request_repaint();
+                    return;
+                }
+                let put_back =
+                    ae_import::put_back(&mut self.workbench, &self.prefs, resources, records);
+                window.was_put_back(last());
+                use bae_ui::dialog::{Alert, AlertKind};
+                self.alert(PendingAlert::new(match put_back {
+                    Ok(stays) if stays.is_empty() => {
+                        Alert::ok(AlertKind::Info, tr("BAE is as it was before the import."))
+                    }
+                    Ok(stays) => {
+                        let text =
+                            tr("Put back, except what was changed again since the import: {what}.");
+                        let text = text.replace("{what}", &stays.join(", "));
+                        Alert::ok(AlertKind::Info, text)
+                    }
+                    Err(error) => {
+                        let text = tr("Not everything could be put back: {why}");
+                        let text = text.replace("{why}", &error.to_string());
+                        Alert::ok(AlertKind::Error, text)
+                    }
+                }));
+            }
+        }
+        if matches!(answer, Answer::Import | Answer::PutBack) {
+            bae_ui::settings::apply(&self.prefs.current());
+            // Open behind it, Preferences shows what changed: OK there keeps it.
+            if self.settings.is_open() {
+                let before = before.to_json();
+                for (key, value) in self.prefs.current().to_json() {
+                    if before.get(&key) != Some(&value) {
+                        self.settings.set(&key, value);
+                    }
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// The folder the user chose in "Import from After Effects".
+    pub fn add_ae_folder(&mut self, folder: &std::path::Path) {
+        let Some(window) = &mut self.ae_import else {
+            return;
+        };
+        if !window.add_folder(folder) {
+            let text = tr(
+                "There are no settings of After Effects in this folder. The right one has files like “Adobe After Effects 26.2 Prefs.txt” in it, or folders named for versions.",
+            );
+            let alert = bae_ui::dialog::Alert::ok(bae_ui::dialog::AlertKind::Warning, text);
+            self.alert(PendingAlert::new(alert));
+        }
+    }
+
+    /// The window "Import from After Effects" (tests).
+    #[cfg(test)]
+    pub fn ae_import(&mut self) -> Option<&mut crate::ae_import::Window> {
+        self.ae_import.as_mut()
+    }
+
+    /// Home offers to import from `ae` (tests: as if it were on this computer).
+    #[cfg(test)]
+    pub fn offer_ae(&mut self, ae: &str) {
+        self.ae_to_offer = Some(Some(ae.to_owned()));
+    }
+
+    /// Home does not offer the import from After Effects again.
+    fn no_ae_offer(&self) {
+        let mut prefs = (*self.prefs.current()).clone();
+        if prefs.set(bae_prefs::keys::OFFER_AE_IMPORT, false)
+            && let Err(error) = self.prefs.set(prefs)
+        {
+            tracing::warn!("cannot save preferences: {error}");
+        }
+    }
+
     /// Edit ▸ Purge's cache items: AE's Clear Disk Cache / Clear 3D Cache
     /// question first ([`super::clear_cache`]).
     pub fn ask_clear_cache(&mut self, purge: super::clear_cache::Purge) {
         self.clear_cache = Some(super::clear_cache::ClearCache::new(purge, false));
+    }
+
+    /// BAE starts for its user, with a window: the performance level is asked for if it never
+    /// was.
+    pub fn offer_performance_level(&mut self) {
+        self.first_level = super::performance::FirstLevel::new(&self.prefs.current());
+    }
+
+    /// Whether that window is there: it waits for whatever else asks something.
+    fn asks_for_level(&self) -> bool {
+        self.first_level.is_some()
+            && bae_gpu::level::machine().is_some()
+            && self.crash_repair.is_none()
+            && self.alerts.is_empty()
+            && self.clear_cache.is_none()
+            && self.ae_import.is_none()
+            && !self.settings.is_open()
+    }
+
+    fn show_first_level(&mut self, ctx: &egui::Context) -> Option<Invocation> {
+        if !self.asks_for_level() {
+            return None;
+        }
+        let machine = bae_gpu::level::machine()?;
+        let window = self.first_level.as_mut()?;
+        if !window.show(ctx, &self.graphics_cards.1, machine) {
+            return None;
+        }
+        let window = self.first_level.take()?;
+        let mut prefs = (*self.prefs.current()).clone();
+        window.answer(&mut prefs);
+        let error = self.prefs.set(prefs).err()?;
+        Some(bae_ui::panel::settings_not_saved(&error))
     }
 
     /// The last session crashed: show Crash Repair Options (`copy`: the
@@ -783,11 +1048,14 @@ impl Workspace {
         if self.home {
             self.home = false;
             // Native events can arrive before another frame refreshes the workbench.
+            let asks_for_level = self.asks_for_level();
             self.workbench.set_external_modal(
-                self.settings.is_open()
+                asks_for_level
+                    || self.settings.is_open()
                     || !self.alerts.is_empty()
                     || self.crash_repair.is_some()
-                    || self.clear_cache.is_some(),
+                    || self.clear_cache.is_some()
+                    || self.ae_import.is_some(),
             );
         }
     }
@@ -876,6 +1144,13 @@ impl Workspace {
             for (placeholder, value) in updates.infos() {
                 self.settings.set_info(placeholder, value);
             }
+        }
+        if self.settings.is_open() && self.settings.page() == super::card_memory::PAGE {
+            let media = resources.get::<Arc<bae_media::MediaLibrary>>();
+            let bar = self.card_memory.bar(ui.ctx(), media.map(|m| &**m));
+            self.settings.set_memory_bar(bar);
+        } else {
+            self.card_memory.closed();
         }
         let mut out = self.frame_ui(ui, status, doc, resources);
         out.extend(answered);
@@ -979,6 +1254,7 @@ impl Workspace {
                 session.refresh_output_devices();
             }
             self.audio_page_visible = audio_page;
+            session.keep_sound();
             let mut s = session.lock();
             s.sync_playback(doc.stage());
             let now = std::time::Instant::now();
@@ -1043,11 +1319,14 @@ impl Workspace {
                 bae_ui::PanelId::new("composition"),
             );
         }
+        let asks_for_level = self.asks_for_level();
         self.workbench.set_external_modal(
-            self.settings.is_open()
+            asks_for_level
+                || self.settings.is_open()
                 || !self.alerts.is_empty()
                 || self.crash_repair.is_some()
-                || self.clear_cache.is_some(),
+                || self.clear_cache.is_some()
+                || self.ae_import.is_some(),
         );
         // AE 26.2.1: Home covers the panels, and the keys that open, start or
         // import something still work; it goes.
@@ -1118,8 +1397,24 @@ impl Workspace {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            if let Some(choice) = home::show(ui.ctx(), area, rows, now) {
+            let offer = self.prefs.current().bool(bae_prefs::keys::OFFER_AE_IMPORT);
+            if offer && self.ae_to_offer.is_none() {
+                // (A test does not depend on the AE of the computer it runs on.)
+                let all = match cfg!(test) {
+                    true => Vec::new(),
+                    false => bae_host::ae_prefs::on_this_computer(),
+                };
+                self.ae_to_offer = Some(all.into_iter().next().map(|ae| ae.name));
+            }
+            let ae = self.ae_to_offer.iter().flatten().next().filter(|_| offer);
+            if let Some(choice) = home::show(ui.ctx(), area, rows, now, ae.map(String::as_str)) {
+                let mut stays = false;
                 match choice {
+                    Choice::ImportFromAe => self.ae_import_asked = true,
+                    Choice::NoAeOffer => {
+                        self.no_ae_offer();
+                        stays = true;
+                    }
                     Choice::NewProject => {
                         out.push(Invocation::new(bae_ui::action::ids::NEW_PROJECT))
                     }
@@ -1130,9 +1425,12 @@ impl Workspace {
                         bae_ui::action::ids::OPEN_PROJECT,
                         serde_json::json!({ "path": path }),
                     )),
+                    Choice::PluginMarket => out.push(Invocation::plugin_market()),
                     Choice::Close => {}
                 }
-                self.dismiss_home();
+                if !stays {
+                    self.dismiss_home();
+                }
             }
             if over_page {
                 let corner = screen.left_bottom() + egui::vec2(8.0, -28.0);
@@ -1144,6 +1442,8 @@ impl Workspace {
                 out.extend(notice.inner);
             }
         }
+        out.extend(self.show_first_level(ui.ctx()));
+        self.show_ae_import(ui.ctx(), resources);
         // Over Preferences when a button there opened it: drawn first, it
         // takes Enter and Esc before the Preferences window sees them.
         if let Some(dialog) = &mut self.clear_cache
@@ -1218,6 +1518,19 @@ impl Workspace {
             title: &title,
             dirty: false,
         };
+        if inv.id == bae_ui::action::ids::IMPORT_FROM_AE {
+            match inv.params[PUT_BACK] == true {
+                true => self.ae_put_back_asked = true,
+                false => self.ae_import_asked = true,
+            }
+            return None;
+        }
+        if inv.id == super::performance::LOWER {
+            let mut prefs = (*self.prefs.current()).clone();
+            super::performance::lower(&mut prefs);
+            let error = self.prefs.set(prefs).err()?;
+            return Some(bae_ui::panel::settings_not_saved(&error));
+        }
         if self.workbench.handle(&inv, &cx) {
             return None;
         }
@@ -1308,6 +1621,11 @@ impl Workspace {
         self.workbench.set_standard_system_shortcuts(standard);
     }
 
+    #[cfg(test)]
+    pub fn workbench(&mut self) -> &mut Workbench {
+        &mut self.workbench
+    }
+
     pub fn keymap(&self) -> &bae_ui::Keymap {
         self.workbench.keymap()
     }
@@ -1331,6 +1649,13 @@ impl Workspace {
     /// Id of the active workspace.
     pub fn active_workspace(&self) -> &str {
         self.workbench.active_workspace()
+    }
+
+    /// The titles of all workspaces.
+    #[cfg(test)]
+    pub fn workspace_titles(&self) -> Vec<String> {
+        let all = self.workbench.workspaces();
+        all.map(|(_, w)| w.title.clone()).collect()
     }
 
     /// English title of the active workspace.

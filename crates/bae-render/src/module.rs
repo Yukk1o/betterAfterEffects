@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! bae render <PROJECT> --comp <PATH|NAME> [--frame N | --time S | --frames A-B|all]
-//!            [-o FILE|PATTERN] [--format png|tiff|exr|h264|hevc|mov-h264|mov-hevc|mov-animation|prores|prores4444]
+//!            [-o FILE|PATTERN] [--format png|tiff|jpeg|tga|exr|h264|hevc|mov-h264|mov-hevc|mov-animation|prores|prores4444]
 //!            [--compression LEVEL] [--bits 8|16|32] [--threads N]
 //!            [--resolution full|half|third|quarter|N] [--depth 8|16|32]
 //!            [--alpha straight|premultiplied|background] [--roi X,Y,W,H] [--json]
@@ -95,7 +95,7 @@ impl AppModule for RenderModule {
         let registry = app.registry::<CliSubcommand>();
         let render = CliSubcommand::new(
             "render",
-            "Render a composition without a window (PNG / TIFF / EXR sequences, movies)",
+            "Render a composition without a window (PNG / TIFF / Targa / EXR sequences, movies)",
         )
         .with_args(args)
         .uses_plugins()
@@ -218,8 +218,8 @@ fn args(cmd: clap::Command) -> clap::Command {
             .value_name("FORMAT")
             .value_parser(ExportFormat::NAMES)
             .help(
-                "png | tiff | jpeg | exr image sequences, wav, h264 | hevc | mov-h264 | mov-hevc | mov-animation movies, or prores (422 HQ) | \
-                 prores4444 on macOS. Default: from the -o extension, else png",
+                "png | tiff | jpeg | tga | exr image sequences, wav, h264 | hevc | mov-h264 | mov-hevc | mov-animation | \
+                 prores-proxy | prores-lt | prores422 | prores (422 HQ) | prores4444 | prores4444-xq movies. Default: from the -o extension, else png",
             ),
     )
     .arg(
@@ -228,7 +228,7 @@ fn args(cmd: clap::Command) -> clap::Command {
             .value_name("LEVEL")
             .help(
                 "png: none | fastest | fast (default) | balanced | high | 0-9; \
-                 tiff: none (default) | lzw | deflate; jpeg: quality 1-100 (default 90); exr: none | rle | zips | zip (default) | piz",
+                 tiff: none (default) | lzw | deflate; jpeg: quality 1-100 (default 90); tga: none (default) | rle; exr: none | rle | zips | zip (default) | piz",
             ),
     )
     .arg(
@@ -578,6 +578,7 @@ fn run(
     wording: &Wording,
 ) -> anyhow::Result<ExitCode> {
     let entered = Instant::now();
+    let _exporting = bae_gpu::level::exporting();
     let project_path = m.get_one::<PathBuf>("project").expect("required");
     let comp_arg = m.get_one::<String>("comp").expect("required");
     let json = m.get_flag("json");
@@ -641,13 +642,13 @@ fn run(
             format.name()
         );
     }
-    let needs_avfoundation = match format {
-        ExportFormat::QuickTimeAnimation => false,
-        ExportFormat::QuickTimeH264 | ExportFormat::QuickTimeHevc => !cfg!(windows),
-        _ => format.is_quicktime(),
-    };
-    if needs_avfoundation && !cfg!(target_os = "macos") {
-        anyhow::bail!("{} export needs macOS", format.name());
+    // (Linux has no system encoder.)
+    if matches!(
+        format,
+        ExportFormat::QuickTimeH264 | ExportFormat::QuickTimeHevc
+    ) && !cfg!(any(windows, target_os = "macos"))
+    {
+        anyhow::bail!("{} export needs macOS or Windows", format.name());
     }
     let out_pattern = m.get_one::<PathBuf>("out").cloned().unwrap_or_else(|| {
         PathBuf::from(if sequence && format.is_image() {

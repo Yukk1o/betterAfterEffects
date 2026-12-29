@@ -119,6 +119,15 @@ fn answer(
     let Some(request) = head.first() else { return };
     asked.lock().unwrap().push(head.join("\n"));
     let path = request.split(' ').nth(1).unwrap().to_owned();
+    // What the repository was called before: GitHub leads all of it to where it is now.
+    if let Some(rest) = path.strip_prefix("/renamed") {
+        let now = url.trim_end_matches("/releases");
+        let _ = write!(
+            stream,
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: {now}{rest}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
     if path == "/releases/latest" {
         // GitHub sends on to the page of `v0.2.7`; another place has a file with `0.2.7`.
         let _ = match latest.starts_with('v') {
@@ -846,6 +855,19 @@ fn another_place_is_asked_when_one_does_not_have_it() {
     let mut all = Releases::new("v0.2.7");
     all.url = format!("{nobody} {} {}", false_one.url, releases.url);
     let said = computer.update(&program(&folder), &all, "start");
+    assert!(!said.contains("problem"), "{said}");
+    computer.hears("step: it works");
+}
+
+/// BAE has the address of before the repository got another name.
+#[test]
+fn a_place_with_another_name_now_is_found() {
+    let (computer, releases) = (Computer::new(), Releases::new("v0.2.7"));
+    releases.publish(&computer.package("0.2.7", ""), "0.2.7");
+    let folder = computer.install("0.2.6");
+    let mut before = Releases::new("");
+    before.url = releases.url.replace("/releases", "/renamed/releases");
+    let said = computer.update(&program(&folder), &before, "start");
     assert!(!said.contains("problem"), "{said}");
     computer.hears("step: it works");
 }

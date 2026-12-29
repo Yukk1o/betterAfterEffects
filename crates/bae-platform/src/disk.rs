@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// The cache directory may be created later. Its closest existing parent is on the same volume.
 pub fn available_bytes(dir: &Path) -> Option<u64> {
-    query(dir.ancestors().find(|parent| parent.is_dir())?)
+    Some(query(dir.ancestors().find(|parent| parent.is_dir())?)?.0)
 }
 
 /// Whether of a file in a cloud folder (OneDrive, iCloud Drive) only the name
@@ -30,26 +30,32 @@ pub fn is_away(meta: &std::fs::Metadata) -> bool {
     }
 }
 
+/// The size of the disk `dir` is (or will be) on.
+pub fn total_bytes(dir: &Path) -> Option<u64> {
+    Some(query(dir.ancestors().find(|parent| parent.is_dir())?)?.1)
+}
+
+/// The bytes free for the user, and all there are.
 #[cfg(windows)]
-fn query(path: &Path) -> Option<u64> {
+fn query(path: &Path) -> Option<(u64, u64)> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut available = 0;
-    // SAFETY: path is NUL-terminated and available is writable for one u64.
+    let (mut available, mut total) = (0, 0);
+    // SAFETY: path is NUL-terminated; available and total are writable for one u64 each.
     let ok = unsafe {
         GetDiskFreeSpaceExW(
             path.as_ptr(),
             &mut available,
-            std::ptr::null_mut(),
+            &mut total,
             std::ptr::null_mut(),
         )
     };
-    (ok != 0).then_some(available)
+    (ok != 0).then_some((available, total))
 }
 
 #[cfg(unix)]
-fn query(path: &Path) -> Option<u64> {
+fn query(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut buf = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -59,11 +65,12 @@ fn query(path: &Path) -> Option<u64> {
     }
     // SAFETY: statvfs initialized buf on success.
     let stat = unsafe { buf.assume_init() };
-    u64::try_from(u128::from(stat.f_bavail) * u128::from(stat.f_frsize)).ok()
+    let bytes = |blocks: u128| u64::try_from(blocks * u128::from(stat.f_frsize)).ok();
+    Some((bytes(stat.f_bavail.into())?, bytes(stat.f_blocks.into())?))
 }
 
 #[cfg(not(any(windows, unix)))]
-fn query(_: &Path) -> Option<u64> {
+fn query(_: &Path) -> Option<(u64, u64)> {
     None
 }
 
@@ -253,6 +260,13 @@ mod tests {
             assert!(attrib.arg(mark).arg(&path).status().unwrap().success());
             assert_eq!(away(), now);
         }
+    }
+
+    #[test]
+    fn a_disk_has_a_size() {
+        let folder = std::env::temp_dir().join("not/there/yet");
+        let (free, all) = (available_bytes(&folder), total_bytes(&folder));
+        assert!(free.unwrap() < all.unwrap());
     }
 
     #[test]

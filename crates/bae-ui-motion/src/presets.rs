@@ -266,18 +266,29 @@ struct IndexState {
 /// Finds the folders After Effects has presets in, the newest first.
 pub type FindAe = Box<dyn Fn() -> Vec<bae_aex::PresetFolder> + Send + Sync>;
 
+/// Finds the presets of the plug-ins that are loaded: the plug-in's name, the preset's and
+/// where it is.
+pub type FindPlugged = Box<dyn Fn() -> Vec<(String, String, PathBuf)> + Send + Sync>;
+
 /// The startup worker and all panels share one directory snapshot.
 pub(crate) struct PresetIndex {
     folder: PathBuf,
     find_ae: FindAe,
+    plugged: FindPlugged,
     state: Mutex<IndexState>,
 }
 
 impl PresetIndex {
+    #[cfg(test)]
     pub(crate) fn new(folder: PathBuf, find_ae: FindAe) -> Self {
+        Self::with_plugged(folder, find_ae, Box::new(Vec::new))
+    }
+
+    pub(crate) fn with_plugged(folder: PathBuf, find_ae: FindAe, plugged: FindPlugged) -> Self {
         Self {
             folder,
             find_ae,
+            plugged,
             state: Mutex::default(),
         }
     }
@@ -376,13 +387,14 @@ impl PresetIndex {
     }
 
     /// Lists the user's own presets again: BAE's folder, then After Effects'
-    /// of every version. One that is in several (After Effects copies them to
-    /// a newer version) is listed once.
+    /// of every version, then the plug-ins'. One that is in several (After
+    /// Effects copies them to a newer version) is listed once.
     fn scan_users(&self) {
         let previous = self.entries();
         let own = self.state.lock().unwrap().own.clone();
         let mut presets = list(&self.folder);
         presets.extend(own.iter().flat_map(|folder| list(folder)));
+        presets.extend((self.plugged)());
         let mut seen = std::collections::HashSet::new();
         presets.retain(|(folder, name, path)| {
             let kind = path.extension().map(|x| x.to_ascii_lowercase());
@@ -441,9 +453,14 @@ impl bae_gpu::WarmUp for FirstListing {
 }
 
 /// Registers the directory selected by the shell before the first GUI frame,
-/// and how to find After Effects' presets.
-pub fn register_preset_index(app: &mut bae_app::App, directory: PathBuf, find_ae: FindAe) {
-    let index = Arc::new(PresetIndex::new(directory, find_ae));
+/// and how to find After Effects' presets and those of plug-ins.
+pub fn register_preset_index(
+    app: &mut bae_app::App,
+    directory: PathBuf,
+    find_ae: FindAe,
+    plugged: FindPlugged,
+) {
+    let index = Arc::new(PresetIndex::with_plugged(directory, find_ae, plugged));
     app.registry::<dyn bae_gpu::WarmUp>()
         .register_arc(
             bae_app::Owner::module("bae-ui-motion"),
@@ -452,6 +469,18 @@ pub fn register_preset_index(app: &mut bae_app::App, directory: PathBuf, find_ae
         )
         .expect("unique preset warm-up");
     app.insert_resource(index);
+}
+
+/// Lists the presets again: plug-ins that have some came or went.
+pub fn presets_changed(
+    resources: &bae_app::Resources,
+) -> impl Fn() + Send + Sync + 'static + use<> {
+    let index = resources.get::<Arc<PresetIndex>>().cloned();
+    move || {
+        if let Some(index) = &index {
+            index.refresh(true);
+        }
+    }
 }
 
 /// Animation ▸ Save Animation Preset...: a file for what is selected.

@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use bae_model::ColdSort as _;
+
 use bae_platform::process::without_console;
 
 use crate::{Problem, Version};
@@ -27,6 +29,8 @@ thread_local! {
 /// Places that did not answer, and when: for a while the others are asked before them.
 static SILENT: Mutex<Vec<(String, Instant, String)>> = Mutex::new(Vec::new());
 const SILENT_FOR: Duration = Duration::from_secs(10 * 60);
+
+const NOWHERE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
 fn curl(url: &str) -> Command {
     let mut command = if cfg!(windows) {
@@ -145,13 +149,26 @@ pub fn first<T>(
     places: &[String],
     mut ask: impl FnMut(&str) -> Result<T, Problem>,
 ) -> Result<T, Problem> {
+    let mut there = None;
+    first_with(places, &mut |place| {
+        there = Some(ask(place)?);
+        Ok(())
+    })?;
+    there.ok_or(Problem::NoRelease)
+}
+
+/// The same, once for whatever is asked for.
+fn first_with(
+    places: &[String],
+    ask: &mut dyn FnMut(&str) -> Result<(), Problem>,
+) -> Result<(), Problem> {
     let silent = |place: &String| {
         let mut silent = SILENT.lock().unwrap();
         silent.retain(|(_, since, _)| since.elapsed() < SILENT_FOR);
         silent.iter().any(|(other, ..)| other == place)
     };
     let mut turns: Vec<&String> = places.iter().collect();
-    turns.sort_by_key(|place| silent(place));
+    turns.cold_sort_by_cached_key(|place| silent(place));
     let mut why = None;
     let mut answered = false;
     for patient in [false, true] {
@@ -166,7 +183,7 @@ pub fn first<T>(
             let done = ask(place);
             ANOTHER.set(false);
             match done {
-                Ok(there) => return Ok(there),
+                Ok(()) => return Ok(()),
                 // (Those are the same whoever is asked.)
                 Err(problem @ (Problem::Stopped | Problem::NoSpace | Problem::NoPermission(_))) => {
                     return Err(problem);
@@ -198,10 +215,28 @@ pub fn first<T>(
 /// versions for trying are never that one, and unlike its API it may be asked at any time);
 /// another place has a file there with the version in it.
 pub(crate) fn latest(releases: &str) -> Result<Version, Problem> {
-    let answer = curl(releases)
+    let mut url = format!("{releases}/latest");
+    // (Where the repository has another name now, its old address leads to the new one first.)
+    for _ in 0..4 {
+        match says(&url)? {
+            Says::Version(version) => return Ok(version),
+            Says::Elsewhere(there) => url = there,
+        }
+    }
+    Err(Problem::NoRelease)
+}
+
+enum Says {
+    Version(Version),
+    Elsewhere(String),
+}
+
+/// One answer to [`latest`].
+fn says(url: &str) -> Result<Says, Problem> {
+    let answer = curl(url)
         .args(["--write-out", "\n%{redirect_url}", "--max-time", "60"])
         .args(["--max-filesize", "65536"])
-        .arg(format!("{releases}/latest"))
+        .arg(url)
         .output()
         .map_err(|e| Problem::NoConnection(e.to_string()))?;
     if !answer.status.success() {
@@ -214,11 +249,28 @@ pub(crate) fn latest(releases: &str) -> Result<Version, Problem> {
     let (file, page) = said.rsplit_once('\n').unwrap_or_default();
     let version = match page.trim() {
         "" => Version::parse(file.trim().trim_start_matches('v')),
+        page if page.ends_with("/releases/latest") => return Ok(Says::Elsewhere(page.to_owned())),
         page => page
             .rsplit_once("/releases/tag/")
             .and_then(|(_, tag)| Version::of_tag(tag)),
     };
-    version.ok_or(Problem::NoRelease)
+    version.map(Says::Version).ok_or(Problem::NoRelease)
+}
+
+/// Where `url` leads in the end. That is how GitHub says which release is the newest, and what a
+/// repository is called now. [`Problem::NoPackage`]: there is nothing.
+pub fn leads_to(url: &str) -> Result<String, Problem> {
+    let answer = curl(url)
+        .args(["--head", "--location", "--max-redirs", "10"])
+        .args(["--output", NOWHERE, "--max-time", "60"])
+        .args(["--write-out", "%{url_effective}"])
+        .arg(url)
+        .output()
+        .map_err(|e| Problem::NoConnection(e.to_string()))?;
+    match answer.status.success() {
+        true => Ok(String::from_utf8_lossy(&answer.stdout).trim().to_owned()),
+        false => Err(failed(answer.status.code(), &answer.stderr)),
+    }
 }
 
 /// The file at `url` as text, of at most `limit` bytes. For something small: it has a minute.
@@ -276,45 +328,82 @@ pub(crate) fn file_while(
         return Ok(());
     }
     let mut command = curl(url);
+    command.args(["--continue-at", "-"]);
+    match bring(command, url, to, size, go_on, at) {
+        // It cannot begin in the middle: from the beginning, then.
+        Err((Some(33), _)) if there() > 0 => {
+            let _ = std::fs::remove_file(to);
+            file_while(url, to, size, go_on, at)
+        }
+        done => done.map_err(|(_, problem)| problem),
+    }
+}
+
+/// `url` as the file `to`, where nobody says how large it is: a zip that is made while it is
+/// sent. More than `most` bytes are [`Problem::Damaged`]. Begins anew each time.
+pub fn unmeasured(
+    url: &str,
+    to: &Path,
+    most: u64,
+    stop: &AtomicBool,
+    at: &dyn Fn(u64),
+) -> Result<(), Problem> {
+    let _ = std::fs::remove_file(to);
+    let go_on = || !stop.load(Ordering::Relaxed);
+    bring(curl(url), url, to, most, &go_on, at).map_err(|(_, problem)| problem)
+}
+
+/// Runs `command` for `url`. With what went wrong comes curl's exit code.
+fn bring(
+    mut command: Command,
+    url: &str,
+    to: &Path,
+    most: u64,
+    go_on: &dyn Fn() -> bool,
+    at: &dyn Fn(u64),
+) -> Result<(), (Option<i32>, Problem)> {
+    let there = || std::fs::metadata(to).map_or(0, |m| m.len());
     command
-        .args(["--location", "--continue-at", "-", "--retry-delay", "2"])
+        .args(["--location", "--retry-delay", "2"])
         // (Another place goes on just as well.)
         .args(["--retry", if ANOTHER.get() { "0" } else { "3" }])
-        .args(["--max-filesize", &size.to_string(), "--output"])
+        .args(["--max-filesize", &most.to_string(), "--output"])
         .arg(to)
         .arg(url)
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let other = |e: io::Error| Problem::Other(e.to_string());
+    let other = |e: io::Error| (None, Problem::Other(e.to_string()));
     let mut running = Running(command.spawn().map_err(other)?);
     let status = loop {
         if !go_on() {
-            return Err(Problem::Stopped);
+            return Err((None, Problem::Stopped));
         }
         if let Some(status) = running.0.try_wait().map_err(other)? {
             break status;
         }
-        at(there());
+        let come = there();
+        // (An older curl does not count what nobody told it the size of.)
+        if come > most {
+            drop(running);
+            let _ = std::fs::remove_file(to);
+            return Err((None, Problem::Damaged));
+        }
+        at(come);
         std::thread::sleep(Duration::from_millis(100));
     };
-    if status.success() {
+    if status.success() && there() <= most {
         return Ok(());
     }
     let mut said = Vec::new();
     if let Some(mut errors) = running.0.stderr.take() {
         let _ = io::Read::read_to_end(&mut errors, &mut said);
     }
-    // It cannot begin in the middle: from the beginning, then.
-    if status.code() == Some(33) && there() > 0 {
-        let _ = std::fs::remove_file(to);
-        return file_while(url, to, size, go_on, at);
-    }
     // More than there should be is not what was signed.
-    if status.code() == Some(63) {
+    if status.success() || status.code() == Some(63) {
         let _ = std::fs::remove_file(to);
-        return Err(Problem::Damaged);
+        return Err((None, Problem::Damaged));
     }
-    Err(failed(status.code(), &said))
+    Err((status.code(), failed(status.code(), &said)))
 }
 
 #[cfg(test)]

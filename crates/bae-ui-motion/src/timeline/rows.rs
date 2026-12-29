@@ -397,7 +397,6 @@ impl TimelinePanel {
                             layer,
                             ui.input(|i| i.modifiers.alt),
                             crate::tools::shared(cx.resources).current(),
-                            &mut self.eval,
                         );
                     }
                     if resp.drag_started_by(egui::PointerButton::Primary) && !locked {

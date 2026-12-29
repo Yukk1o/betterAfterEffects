@@ -2,15 +2,18 @@
 //! renderer on the shared device and the `bae-ui` workbench.
 
 pub(crate) mod about;
+mod card_memory;
 pub(crate) mod clear_cache;
 pub(crate) mod crash_repair;
 pub(crate) mod downloads;
 mod home;
+pub(crate) mod performance;
 mod renderer;
 pub(crate) mod step_notice;
 mod workspace;
 
 pub use renderer::{UiOutput, UiRenderer};
+pub(crate) use workspace::STAYED;
 #[cfg(test)]
 pub use workspace::ShortcutRow;
 #[cfg(test)]

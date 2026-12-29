@@ -1286,6 +1286,33 @@ fn return_renames_the_selected_group() {
     assert_ne!(query::display_name_of(&h.stage, &layer), "Box");
 }
 
+/// AE 26.2.1: Shift-click selects from the layer clicked last to this one, and in that order,
+/// upwards too: Sequence Layers goes by it.
+#[test]
+fn a_range_of_layers_begins_with_the_one_clicked_first() {
+    let mut h = H::new();
+    let comp = h.comp.clone();
+    for _ in 0..3 {
+        h.run("layer.create", json!({"comp": comp, "kind": "null"}));
+    }
+    let layers = query::comp_layers(&h.stage, &comp);
+    let click = |n: usize, mods: Modifiers| -> Vec<usize> {
+        let session = h.session();
+        crate::timeline::select_layer(&session, &h.stage, &layers[n], mods);
+        let picked = session.lock().selected_layers.clone();
+        (picked.iter())
+            .map(|p| layers.iter().position(|l| l == p).unwrap())
+            .collect()
+    };
+    assert_eq!(click(3, Modifiers::NONE), [3]);
+    assert_eq!(click(0, Modifiers::SHIFT), [3, 2, 1, 0]);
+    assert_eq!(click(1, Modifiers::COMMAND), [3, 2, 0]);
+    // The next range goes on from the same end.
+    assert_eq!(click(2, Modifiers::SHIFT), [3, 2]);
+    assert_eq!(click(1, Modifiers::NONE), [1]);
+    assert_eq!(click(3, Modifiers::SHIFT), [1, 2, 3]);
+}
+
 /// AE: in the Timeline Shift-click selects the masks from the one clicked last
 /// to this one; Cmd/Ctrl-click toggles one.
 #[test]

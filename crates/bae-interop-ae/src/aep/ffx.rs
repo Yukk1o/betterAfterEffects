@@ -1136,6 +1136,22 @@ mod tests {
         assert_eq!(ffx.skipped, ["Mystery"]);
     }
 
+    /// The right side's level comes first in a preset, as in a project; BAE has the left first.
+    #[test]
+    fn the_audio_levels_of_a_preset_change_sides() {
+        let levels = ["ADBE Audio Group", "ADBE Audio Levels"];
+        let bytes = preset(
+            &[(&levels, "Audio Levels")],
+            &[tdbs_of(&[0.0, -48.0], None)],
+        );
+        let ffx = read_ffx(&bytes).unwrap();
+        let [levels] = ffx.properties.as_slice() else {
+            panic!("{ffx:?}")
+        };
+        assert_eq!(levels.attr, "audio:levels");
+        assert_eq!(levels.spec.value, Some(Value::Vec2([-48.0, 0.0])));
+    }
+
     /// Single properties of text animators go in new ones (AE 26.2.1), one
     /// for each index; Position, Scale and Anchor Point under the names they
     /// had before per-character 3D are the 3D ones.

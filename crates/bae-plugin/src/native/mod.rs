@@ -126,6 +126,8 @@ pub enum NoticeKind {
     /// The plugin process took more memory than there is room for and was stopped; the
     /// detail says how much.
     TooMuchMemory,
+    /// An effect took too long when it was drawn for the first time ([`crate::trial`]).
+    TooSlow,
     /// The plugin has something to tell the user: the detail.
     Says,
     /// The plugin crashed while it made motion blur of its own, and draws without now.
@@ -152,6 +154,7 @@ impl Notice {
             NoticeKind::Crashed => "crashed and will be restarted",
             NoticeKind::Disabled => "stopped working and was disabled for this session",
             NoticeKind::TooMuchMemory => "took too much memory and was stopped",
+            NoticeKind::TooSlow => "is too slow for this graphics card and was switched off",
             NoticeKind::Says => "says",
             NoticeKind::NoOwnBlur => {
                 "stopped while it drew motion blur of its own, and goes on without"

@@ -30,6 +30,8 @@ mod context;
 mod display;
 pub mod draws;
 pub mod external;
+pub mod level;
+mod memory;
 mod module;
 pub mod native;
 mod pace;
@@ -53,6 +55,12 @@ pub use context::{
     LimitsPreference, POWER_ENV, VALIDATION_ENV, backend_name, device_type_name, dx12_compiler,
     out_of_memory_errors, parse_backends, primary_backends, simulate_error, simulate_out_of_memory,
 };
+pub use memory::{
+    MEMORY_ENV, MEMORY_LOG, OnlyOnTheCard, in_computers_memory, made_in_computers_memory,
+    pretended_budget, pretended_card, small_card,
+};
+#[cfg(windows)]
+pub use memory::{lend, pretend_small_card};
 pub use module::GpuModule;
 pub use native::{NativeApi, NativeDevice, NativeTexture};
 pub use pace::Pace;

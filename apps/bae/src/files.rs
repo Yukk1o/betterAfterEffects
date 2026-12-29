@@ -583,6 +583,9 @@ pub fn run(
     inv: &Invocation,
     new_template: Option<&Path>,
 ) -> Option<FileOutcome> {
+    // (`{"template": …}`: that one, whatever the preferences say.)
+    let given = inv.params.get("template").and_then(|t| t.as_str());
+    let new_template = given.map(Path::new).or(new_template);
     Some(match inv.id.as_str() {
         ids::NEW_PROJECT | ids::CLOSE_PROJECT => {
             if inv.id == ids::NEW_PROJECT

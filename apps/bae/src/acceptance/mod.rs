@@ -114,6 +114,7 @@ mod type_preferences;
 mod version_history;
 mod viewer_clicks;
 mod vision;
+mod window_import_from_ae;
 mod window_workspaces;
 
 use std::collections::VecDeque;
@@ -147,9 +148,11 @@ pub(crate) fn build_app() -> App {
         .add_module(bae_effects::EffectsModule)
         .add_module(bae_motion::MotionModule)
         .add_module(bae_plugin::PluginModule)
+        .add_module(bae_market::MarketModule)
         .add_module(crate::shell::ShellModule)
         .add_module(bae_ui_motion::MotionUiModule)
-        .add_module(bae_ui_collab::CollabUiModule);
+        .add_module(bae_ui_collab::CollabUiModule)
+        .add_module(bae_ui_market::MarketUiModule);
     let _ = builder.register_arc::<dyn bae_render::SourceProvider>(
         bae_vector::SHAPE_PROVIDER,
         Arc::new(bae_vector::render::ShapeProvider::new()),

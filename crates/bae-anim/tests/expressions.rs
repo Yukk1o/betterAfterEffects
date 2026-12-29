@@ -1673,6 +1673,73 @@ fn shape_contents_in_expressions() {
     assert_eq!(ec.layers[0].transform.rotation.z, 300.0 + 500.0 + 1.0 + 1.0);
 }
 
+/// What is painted does not see the fourth number an expression gives a color, which other
+/// expressions read: a color made half as bright is not half as opaque (AE 26.2.1).
+#[test]
+fn a_color_is_drawn_with_the_fourth_number_the_property_has() {
+    let s = stage(|b| {
+        let l = b.layer(MAIN, "S", "shape");
+        let (g, fx) = (format!("{l}/contents/g"), format!("{l}/effects/bucket"));
+        b.prim(&format!("{l}/contents"), PrimType::FOLDER)
+            .prim(&g, PrimType::SHAPE_GROUP)
+            .prim(&format!("{g}/contents"), PrimType::FOLDER)
+            .prim(&format!("{l}/effects"), PrimType::FOLDER)
+            .prim(&fx, PrimType::EFFECT)
+            .set(&fx, "match_name", "ADBE Paint Bucket")
+            .set(&fx, "name", "Bucket");
+        let main = Value::Color([0.9, 0.35, 0.18, 1.0]);
+        // (A file may keep an opacity there: it stays.)
+        let clear = Value::Color([0.9, 0.35, 0.18, 0.4]);
+        for (name, ty, color, source) in [
+            ("a", PrimType::FILL, &main, "value * 0.5"),
+            ("b", PrimType::STROKE, &main, "[0.8, 0.4, 0.2, 0.3]"),
+            ("c", PrimType::FILL, &clear, "value * 0.5"),
+            (
+                "d",
+                PrimType::FILL,
+                &main,
+                "linear(0.5, 0, 1, [1, 0, 0, 1], [0, 0, 1, 0])",
+            ),
+        ] {
+            let path = format!("{g}/contents/{name}");
+            b.prim(&path, ty)
+                .expr(&path, "color", color.clone(), source);
+        }
+        b.expr(&fx, "param:0008", main, "value * 0.5").expr(
+            &l,
+            "transform:position",
+            Value::Vec3([0.0; 3]),
+            "[content(1).content(1).color[3] * 100, content(1).content(2).color[3] * 100]",
+        );
+    });
+    let ec = eval(&s, 0.0);
+    assert!(ec.errors.is_empty(), "{:?}", ec.errors);
+    let l = &ec.layers[0];
+    // (The group's own contents are in a folder.)
+    let inside = &l.contents[0].children[0].children;
+    let drawn: Vec<[f64; 4]> = (inside.iter())
+        .map(|p| match p.get("color") {
+            Some(Value::Color(c)) => c.map(|v| (v * 1e6).round() / 1e6),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let wanted = [
+        [0.45, 0.175, 0.09, 1.0],
+        [0.8, 0.4, 0.2, 1.0],
+        [0.45, 0.175, 0.09, 0.4],
+        [0.5, 0.0, 0.5, 1.0],
+    ];
+    assert_eq!(drawn, wanted);
+    let bucket = &l.effects[0].params["0008"];
+    assert_eq!(*bucket, Value::Color([0.45, 0.175, 0.09, 1.0]));
+    // Half, and 0.3.
+    let read = l.transform.position;
+    assert!(
+        (read.x - 50.0).abs() < 1e-9 && (read.y - 30.0).abs() < 1e-9,
+        "{read:?}"
+    );
+}
+
 /// A stroke's dashes by AE's names (26.2.1): `dash.offset`, the Dashes group
 /// by name, match name and number.
 #[test]

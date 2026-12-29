@@ -323,6 +323,7 @@ fn prop_row(
                     mixed,
                     unlinked: !query::constrained(stage, path, attr),
                     range: common::value_range(stage, path, attr),
+                    ..Default::default()
                 };
                 let right = left + size.x - PROP_MARGIN;
                 let edit = match choice(ui, id, stage, path, attr, &v, label, right) {
@@ -1191,6 +1192,9 @@ pub(crate) const ZH: &[(&str, &str)] = &[
         "选择一个图层以查看其属性。",
     ),
     ("Master Volume", "主音量"),
+    ("Left and Right", "左和右"),
+    // After a mask's feather and expansion.
+    (" pixels", " 像素"),
     ("Left output level", "左输出电平"),
     ("Right output level", "右输出电平"),
     // Preview panel

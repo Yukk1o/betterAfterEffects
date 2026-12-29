@@ -309,7 +309,8 @@ fn draw(shape: Shape, scale: f32) -> CustomCursorImage {
                             }
                             let at = y as usize * w + x as usize;
                             let away = ((dx * dx + dy * dy) as f32).sqrt();
-                            outline[at] = outline[at].max(m * covered(away, wide));
+                            // (From the pixel's middle; the outline begins at its edge.)
+                            outline[at] = outline[at].max(m * covered(away, 0.5 + wide));
                             if (dx, dy) == (0, 0) {
                                 inside[at] = inside[at].max(m);
                             }
@@ -394,6 +395,45 @@ mod tests {
                 p.rgba.as_chunks::<4>().0.iter().filter(is).count()
             };
             assert!(solid(true) > 10 && solid(false) > 10, "{shape:?}");
+        }
+    }
+
+    /// White never lies on the ground itself: on a white picture a pointer is its outline.
+    #[test]
+    fn every_icon_has_a_whole_outline_at_every_scale() {
+        use Icon::*;
+        let icons = [
+            Hand,
+            Zoom,
+            Rotate,
+            PanBehind,
+            Pen,
+            PenAdd,
+            PenDelete,
+            PenConvert,
+            MaskFeather,
+            Orbit,
+            PanCamera,
+            Dolly,
+        ];
+        for icon in icons {
+            for scale in [1.0, 1.25, 1.5, 2.0, 2.5, 4.0] {
+                let hot = vec2(8.0, 8.0);
+                let mark = None;
+                let p = draw(Shape::Icon { icon, hot, mark }, scale);
+                let w = usize::from(p.size[0]);
+                let pixels = p.rgba.as_chunks::<4>().0;
+                let mut white = 0;
+                for (i, _) in (pixels.iter().enumerate()).filter(|(_, c)| c[0] > 200 && c[3] > 240)
+                {
+                    white += 1;
+                    for beside in [i - 1, i + 1, i - w, i + w] {
+                        // (As black as the white is white: its edge is soft.)
+                        assert!(pixels[beside][3] > 180, "{icon:?} at {scale}");
+                    }
+                }
+                assert!(white > 5, "{icon:?} at {scale}");
+            }
         }
     }
 

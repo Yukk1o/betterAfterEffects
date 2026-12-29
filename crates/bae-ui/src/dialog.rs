@@ -209,6 +209,11 @@ fn show_window<R>(
     out.filter(|_| keep)
 }
 
+/// The dialog `id` is in the middle of the app's window again, wherever it was moved.
+pub fn center_again(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<Pos2>(id.with("center")));
+}
+
 /// [`show_window`]'s body, compiled once for every dialog (not once per
 /// contents closure). Whether the contents' result counts: not when the title
 /// bar closed the window or the window was not shown.

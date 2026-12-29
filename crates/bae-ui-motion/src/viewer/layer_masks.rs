@@ -25,7 +25,6 @@ pub(crate) struct LayerMasks {
     feather: feather_tool::FeatherState,
     /// The arrow keys' moves so far: one undo step when they come up.
     nudge: Option<(PathDrag, DVec2)>,
-    eval: crate::common::EvalCache,
 }
 
 impl LayerMasks {
@@ -166,7 +165,6 @@ impl LayerMasks {
             view,
             tool,
             &painter,
-            &mut self.eval,
         );
         if resp.hovered() {
             let hover = cursor::Hover {

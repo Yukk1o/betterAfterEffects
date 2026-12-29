@@ -78,6 +78,9 @@ struct View {
     /// The window the WebView is in (its panel's: the main window's, or a
     /// floating panel window's).
     parent: egui::ViewportId,
+    /// WebView2's processes ended, and the page with them ([`watch`]).
+    #[cfg(windows)]
+    ended: Rc<std::cell::Cell<bool>>,
 }
 
 impl Drop for View {
@@ -106,7 +109,17 @@ pub(super) struct CepViews {
     activated: bool,
     /// Background pages that closed themselves since the last sync.
     stopped: Vec<PanelId>,
+    /// How often the page of each panel ended by itself, and the panels whose page did so too
+    /// often ([`Self::take_ended`]).
+    #[cfg(windows)]
+    ends: HashMap<PanelId, u32>,
+    #[cfg(windows)]
+    ended: Vec<PanelId>,
 }
+
+/// A page that ends by itself is opened again so many times.
+#[cfg(windows)]
+const AGAIN: u32 = 3;
 
 impl CepViews {
     /// After a frame: each placed panel's page over its area in its window
@@ -139,6 +152,8 @@ impl CepViews {
                 }
             }
         }
+        #[cfg(windows)]
+        self.renew();
         for loaded in std::mem::take(&mut self.to_start) {
             match loaded.trust.get() {
                 None => {
@@ -154,6 +169,8 @@ impl CepViews {
                     self.views.insert(
                         panel,
                         View {
+                            #[cfg(windows)]
+                            ended: watch(&webview, wake),
                             webview,
                             loaded,
                             shown: None,
@@ -181,6 +198,12 @@ impl CepViews {
             self.context_menus.remove(panel);
             self.flyouts_open.remove(panel);
             self.text_focus.remove(panel);
+        }
+        #[cfg(windows)]
+        {
+            let views = &self.views;
+            self.ends
+                .retain(|panel, _| open.contains(panel) || views.contains_key(panel));
         }
         for view in self.views.values_mut() {
             if !placements.iter().any(|p| p.key == view.loaded.key) {
@@ -225,6 +248,10 @@ impl CepViews {
                 holes,
                 inert: placement.inert,
             };
+            #[cfg(windows)]
+            if self.ends.get(&placement.panel).is_some_and(|n| *n > AGAIN) {
+                continue;
+            }
             if !self.views.contains_key(&placement.panel) {
                 let Some(loaded) = pages.extensions.by_key(&placement.key) else {
                     continue;
@@ -234,6 +261,8 @@ impl CepViews {
                         self.views.insert(
                             placement.panel.clone(),
                             View {
+                                #[cfg(windows)]
+                                ended: watch(&webview, wake),
                                 webview,
                                 loaded: loaded.clone(),
                                 // (Made whole.)
@@ -274,11 +303,45 @@ impl CepViews {
         closed
     }
 
+    /// Pages whose processes ended go, and are opened again where their panels are. Left
+    /// alone, such a page's window stayed where it was, black, over whatever came there.
+    #[cfg(windows)]
+    fn renew(&mut self) {
+        let ended = self.views.iter().filter(|(_, view)| view.ended.get());
+        let ended: Vec<PanelId> = ended.map(|(panel, _)| panel.clone()).collect();
+        for panel in ended {
+            let Some(view) = self.views.remove(&panel) else {
+                continue;
+            };
+            self.context_menus.remove(&panel);
+            self.flyouts_open.remove(&panel);
+            self.text_focus.remove(&panel);
+            let times = self.ends.entry(panel.clone()).or_default();
+            *times += 1;
+            tracing::warn!(
+                "the page of the CEP extension {} ended by itself ({times}×)",
+                view.loaded.extension.id
+            );
+            if *times > AGAIN {
+                self.ended.push(panel);
+            } else if view.background {
+                self.to_start.push(view.loaded.clone());
+            }
+        }
+    }
+
+    /// The panels whose pages are not opened again: they ended too often.
+    #[cfg(windows)]
+    pub fn take_ended(&mut self) -> Vec<PanelId> {
+        std::mem::take(&mut self.ended)
+    }
+
     /// The user pressed the mouse in the window `viewport`, outside its
     /// pages: the keyboard is BAE's again. Windows leaves it with the page
-    /// clicked last (a child window of its own), and what was typed went on
-    /// going there.
-    #[cfg(windows)]
+    /// clicked last (a child window of its own), macOS after a click with the
+    /// right button, and what was typed went on going there: Esc did not close
+    /// the menu that click had opened.
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn give_back_keyboard(&self, viewport: egui::ViewportId) {
         if let Some(view) = self.views.values().find(|v| v.parent == viewport)
             && let Err(error) = view.webview.focus_parent()
@@ -509,6 +572,10 @@ impl CepViews {
 
     /// Whether there is nothing to sync: no page open or to start.
     pub fn is_idle(&self) -> bool {
+        #[cfg(windows)]
+        if !self.ends.is_empty() {
+            return false;
+        }
         self.views.is_empty() && self.activated && self.to_start.is_empty()
     }
 }
@@ -627,6 +694,44 @@ pub fn page_edit(action: &str) {
         let app: *mut AnyObject = msg_send![app_class, sharedApplication];
         let _sent: bool = msg_send![app, sendAction: selector, to: none, from: none];
     }
+}
+
+/// Whether the processes of `webview` ended, from now on: nothing it is told arrives any more,
+/// and its window neither moves nor shows a page. `wake` is called then.
+#[cfg(windows)]
+fn watch(webview: &wry::WebView, wake: &Rc<dyn Fn()>) -> Rc<std::cell::Cell<bool>> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    };
+    use wry::WebViewExtWindows as _;
+    let ended = Rc::new(std::cell::Cell::new(false));
+    let (told, wake) = (ended.clone(), wake.clone());
+    let handler = webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, what| {
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        if let Some(what) = what {
+            // SAFETY: writes the number.
+            unsafe { what.ProcessFailedKind(&mut kind)? };
+        }
+        // (It starts the others again itself.)
+        if [
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        ]
+        .contains(&kind)
+        {
+            told.set(true);
+            wake();
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: a live WebView of this thread, which is where the handler is called.
+    let added = unsafe { webview.webview().add_ProcessFailed(&handler, &mut token) };
+    if let Err(error) = added {
+        tracing::warn!("nobody hears of the end of a CEP page: {error}");
+    }
+    ended
 }
 
 /// Runs `script` in the view's page.

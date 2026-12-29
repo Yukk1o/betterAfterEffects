@@ -2995,6 +2995,78 @@ fn exponential_scale_and_sequence_layers() {
     assert_eq!(fx.keys(&a, opacity), vec![2 * SEC, 3 * SEC]);
 }
 
+/// Layers with no out point of their own end with their comp: artwork that was pasted, what an
+/// agent or a script made, layers of older projects. Moved, they keep their length (AE): each
+/// starts `overlap` before the one before it ends, in the order they were selected.
+#[test]
+fn layers_that_end_with_the_comp_keep_their_length_when_they_are_moved() {
+    let mut fx = Fx::new();
+    let comp = fx.comp();
+    let end = query::comp_info(&fx.stage, &comp).unwrap().duration.0;
+    let frame = SEC / 30;
+    let span = |fx: &Fx, l: &PrimPath| {
+        let t = query::layer_timing(&fx.stage, l);
+        (t.start_time.0, t.in_point.0, t.out_point.0)
+    };
+    let made = fx.layer(&comp, "shape", json!({}));
+    let old = fx.layer(&comp, "solid", json!({}));
+    fx.run(
+        "layer.trim",
+        json!({"layers": [old], "in_point": 0, "out_point": SEC}),
+    );
+    fx.run("attr.clear", json!({"path": old, "attr": "out_point"}));
+    let drawn = bae_motion::copy_layers(&fx.stage, std::slice::from_ref(&made), Time::ZERO);
+    let out = fx.run(
+        "layer.paste_artwork",
+        json!({"comp": comp, "layers": drawn}),
+    );
+    let pasted = p(out["paths"][0].as_str().unwrap());
+    let title = fx.layer(&comp, "text", json!({}));
+    let picked = [&pasted, &title, &old, &made];
+    for l in picked {
+        let own = fx.stage.prim(l).unwrap().value("out_point").is_some();
+        assert!(!own, "{l} has an out point");
+        assert_eq!(span(&fx, l), (0, 0, end), "{l}");
+    }
+    // One undo step, whatever their order in the comp is.
+    let steps = |fx: &mut Fx, layers: [&PrimPath; 4], overlap: i64, step: i64| {
+        fx.run(
+            "layer.sequence",
+            json!({"layers": layers, "overlap": overlap}),
+        );
+        for (n, l) in layers.into_iter().enumerate() {
+            let at = n as i64 * step;
+            assert_eq!(span(fx, l), (at, at, at + end), "{n}: {l}");
+        }
+        fx.stage.undo(&fx.author).unwrap();
+        for l in layers {
+            assert_eq!(span(fx, l), (0, 0, end), "undone: {l}");
+        }
+    };
+    steps(&mut fx, picked, end - 5 * frame, 5 * frame);
+    let [a, b, c, d] = picked;
+    steps(&mut fx, [d, b, a, c], end - 5 * frame, 5 * frame);
+    steps(&mut fx, picked, 0, end);
+    // Each fades in over what it shares with the one before.
+    fx.run(
+        "layer.sequence",
+        json!({"layers": [a, b, c], "overlap": SEC, "transition": "cross_dissolve"}),
+    );
+    let opacity = "transform:opacity";
+    assert_eq!(fx.keys(b, opacity), vec![0, SEC, end - SEC, end]);
+    assert_eq!(fx.keys(c, opacity), vec![0, SEC]);
+    assert_eq!(span(&fx, c).1, 2 * (end - SEC));
+    fx.stage.undo(&fx.author).unwrap();
+    // Pasted at the current time.
+    let copied = bae_motion::copy_layers(&fx.stage, std::slice::from_ref(d), Time::ZERO);
+    let out = fx.run(
+        "layer.paste",
+        json!({"comp": comp, "layers": copied, "time": 2 * SEC}),
+    );
+    let later = p(out["paths"][0].as_str().unwrap());
+    assert_eq!(span(&fx, &later), (2 * SEC, 2 * SEC, 2 * SEC + end));
+}
+
 #[test]
 fn crop_comp_resizes_and_keeps_the_kept_part_in_place() {
     let mut fx = Fx::new();

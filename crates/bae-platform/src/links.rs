@@ -1,8 +1,9 @@
 //! Where BAE is on the web. Every address the program opens is made from these, and the
 //! front page (README.md) has the same ones (`the_front_page_has_the_same_links`).
 
-/// The project: its code, issues and releases.
-pub const REPOSITORY: &str = "https://github.com/FELIXDAD/betterAfterEffects";
+/// The project: its code, issues and releases. (GitHub leads the addresses that 0.2.6 and older
+/// versions have here, as long as no new repository takes the name in them.)
+pub const REPOSITORY: &str = "https://github.com/FELIXDAD/BetterEffects";
 /// Whether rimlight.studio has the downloads. With `false` nothing in BAE names it as a place
 /// to get BAE from, and nobody asks it for new versions: this is all there is to change.
 const SITE_HAS_DOWNLOADS: bool = false;
@@ -17,6 +18,10 @@ pub const OTHER_RELEASES: Option<&str> = match SITE_HAS_DOWNLOADS {
     true => Some("https://rimlight.studio/bae/releases"),
     false => None,
 };
+/// The license, as the project has it.
+pub const LICENSE: &str = "https://github.com/FELIXDAD/BetterEffects/blob/main/LICENSE";
+/// The maker's own site. (Their other pages: `MAKER` in `apps/bae/src/ui/about.rs`.)
+pub const SITE: &str = "https://rimlight.studio/";
 /// What BAE is, shown in a few minutes (Bilibili, in Chinese).
 pub const VIDEO: &str = "https://www.bilibili.com/video/BV1cbSGz1EgS";
 /// The group of users on QQ: its name, its number, and what its picture
@@ -59,9 +64,17 @@ mod tests {
     #[test]
     fn the_front_page_has_the_same_links() {
         let page = include_str!("../../../README.md");
-        for link in [REPOSITORY, VIDEO, QQ_GROUP, QQ_GROUP_NAME, JOIN_QQ_GROUP] {
+        for link in [
+            REPOSITORY,
+            SITE,
+            VIDEO,
+            QQ_GROUP,
+            QQ_GROUP_NAME,
+            JOIN_QQ_GROUP,
+        ] {
             assert!(page.contains(link), "README.md has no {link}");
         }
+        assert!(LICENSE.starts_with(REPOSITORY));
     }
 
     #[test]

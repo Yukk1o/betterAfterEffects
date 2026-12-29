@@ -1772,9 +1772,9 @@ fn collapsed_2d_precomps_show_what_lies_outside_them() {
 }
 
 /// What lies under a layer that fills the picture with opaque pixels is not
-/// drawn, and the picture is the same to the last bit: covers of every kind at
-/// random places and resolutions, against the same one with an effect nobody
-/// knows, which covers nothing.
+/// drawn, and the picture is the same to the last bit as with all of it drawn
+/// ([`RenderRequest::whole_layers`]): covers of every kind at random places and
+/// resolutions, and some that look like one and are none.
 #[cfg(feature = "media")]
 #[test]
 fn leaving_out_covered_layers_changes_no_pixel() {
@@ -1818,10 +1818,31 @@ fn leaving_out_covered_layers_changes_no_pixel() {
         enabled: true,
         params: Vec::new(),
     };
-    let mut r = Renderer::new(gpu.clone());
-    let mut left_out = [0; 3];
-    for case in 0..400 {
-        let kind = random(3) as usize;
+    // (Each picture is drawn: one kept from the same case before says nothing of what it left out.)
+    let mut r = Renderer::with_config(
+        gpu.clone(),
+        bae_render::RendererConfig {
+            frame_cache_bytes: 0,
+            layer_cache: false,
+            ..Default::default()
+        },
+    );
+    let kinds = [
+        "a solid",
+        "a picture",
+        "a pre-comp, its ground on top",
+        "a pre-comp, its ground at the bottom",
+        "one in another",
+        // These hide nothing.
+        "its ground lets half through",
+        "its ground has a mode",
+        "a hole above its ground",
+        "a mode of its own",
+    ];
+    const COVERS: usize = 5;
+    let mut left_out = [0; 9];
+    for case in 0..1800 {
+        let kind = random(9) as usize;
         let which = random(4) as usize;
         let size @ [w, h] = sizes[which];
         let colour = [0.2, 0.7, 0.4, 1.0];
@@ -1830,12 +1851,31 @@ fn leaving_out_covered_layers_changes_no_pixel() {
             0 => {}
             1 => cover.content = files[which].clone(),
             _ => {
-                let mut inner = RenderComp::new(p("/comps/inner"), w, h);
-                inner.layers = vec![
-                    solid("a", colour, size, [0., 0.]),
-                    solid("b", [1.; 4], [9, 9], [3., 3.]),
-                ];
-                cover.content = LayerContent::Comp(Arc::new(inner));
+                let nest = |name: &str, layers| {
+                    let mut inner = RenderComp::new(p(&format!("/comps/{name}")), w, h);
+                    inner.layers = layers;
+                    LayerContent::Comp(Arc::new(inner))
+                };
+                let mut ground = solid("a", colour, size, [0., 0.]);
+                let mut small = solid("b", [1.; 4], [9, 9], [3., 3.]);
+                let thin = solid("c", [0.9, 0.3, 0.1, 0.4], [21, 11], [5.5, 1.3]);
+                match kind {
+                    5 => ground.opacity = 0.5,
+                    6 => ground.blend_mode = BlendMode::Multiply,
+                    7 => small.blend_mode = BlendMode::SilhouetteAlpha,
+                    8 => cover.blend_mode = BlendMode::Multiply,
+                    _ => {}
+                }
+                let layers = match kind {
+                    2 => vec![ground, small],
+                    _ => vec![small, thin.clone(), ground],
+                };
+                cover.content = nest("inner", layers);
+                if kind == 4 {
+                    let mut whole = solid("d", colour, size, [0., 0.]);
+                    whole.content = cover.content.clone();
+                    cover.content = nest("outer", vec![thin, whole]);
+                }
             }
         }
         // Around the size that just fills the frame.
@@ -1877,24 +1917,31 @@ fn leaving_out_covered_layers_changes_no_pixel() {
             ][usize::from(float)],
             ..Default::default()
         };
-        let mut draw = |comp: &RenderComp| {
-            let frame = r.render_frame(comp, &request).unwrap();
+        let mut draw = |whole_layers: bool| {
+            let request = RenderRequest {
+                whole_layers,
+                ..request
+            };
+            let frame = r.render_frame(&comp, &request).unwrap();
             let pixels = bae_render::testing::read_pixels(&gpu, &frame.image).unwrap();
             // (The layer below says that nobody knows its effect.)
             (pixels, frame.warnings.is_empty())
         };
-        let (pixels, covered) = draw(&comp);
-        comp.layers[1].effects = vec![effect("CINEMA 4D Effect")];
-        let (whole, nothing_left_out) = draw(&comp);
-        assert!(!nothing_left_out);
+        let (pixels, covered) = draw(false);
+        let (whole, nothing_drawn_below) = draw(true);
+        assert!(!nothing_drawn_below);
         let off = pixels.iter().zip(&whole).position(|(a, b)| a != b);
         assert!(
             off.is_none(),
-            "case {case}, kind {kind}: {size:?} {scale:?} {at:?} {request:?}: {off:?} {:?} {:?}",
+            "case {case}, {}: {size:?} {scale:?} {at:?} {request:?}: {off:?} {:?} {:?}",
+            kinds[kind],
             pixels[off.unwrap()],
             whole[off.unwrap()],
         );
         left_out[kind] += usize::from(covered);
     }
-    assert!(left_out.iter().all(|&n| n > 20), "{left_out:?}");
+    let (covers, others) = left_out.split_at(COVERS);
+    eprintln!("left out: {left_out:?}");
+    assert!(covers.iter().all(|&n| n > 20), "{left_out:?}");
+    assert_eq!(others, [0; 4], "{left_out:?}");
 }

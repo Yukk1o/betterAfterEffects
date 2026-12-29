@@ -19,9 +19,6 @@ fn render_time_color(a: theme::Appearance) -> egui::Color32 {
 /// The ruler's ticks.
 const TICK: egui::Color32 = egui::Color32::from_rgb(0x5f, 0x5f, 0x5f);
 
-/// How wide the blue ends of the work area bar are.
-const WORK_AREA_CAP: f32 = 5.0;
-
 /// AE's blue half-pill handles, `w` wide, 1 pt outside both ends of `bar`.
 fn handle_caps(p: &egui::Painter, bar: Rect, w: f32) {
     let r = (w as u8).min((bar.height() / 2.0) as u8);
@@ -460,7 +457,7 @@ impl TimelinePanel {
         // area bar with the cache line under it.
         let ruler = Rect::from_min_max(
             pos2(axis.left, head.top()),
-            pos2(head.right(), colrow.bottom()),
+            pos2(axis.left + axis.width, colrow.bottom()),
         );
         let p = ui.painter().with_clip_rect(ruler);
         p.rect_filled(ruler, 0.0, color::PANEL);
@@ -559,19 +556,8 @@ impl TimelinePanel {
         }
         // Work area bar (15 pt between black rules).
         let wa_top = head.top() + 31.0;
-        // The marker bin lies over the end of the comp: an end of the work area there shows,
-        // and is caught, beside it.
-        let beside_bin = |x: f32| match x <= ruler.right() {
-            true => x.min(ruler.right() - super::markers::BIN_WIDTH - WORK_AREA_CAP - 1.0),
-            false => x,
-        };
-        let work_area = |start, end| {
-            let (left, right) = (axis.x(start), axis.x(end));
-            Rect::from_min_max(
-                pos2(left, wa_top),
-                pos2(beside_bin(right).max(left), wa_top + 15.0),
-            )
-        };
+        let work_area =
+            |start, end| Rect::from_x_y_ranges(axis.x(start)..=axis.x(end), wa_top..=wa_top + 15.0);
         let wa = work_area(info.work_area.start, info.work_area.end);
         let (ws, we) = self.plan_work_area(ui, cx.stage, info, axis, now);
         p.rect_filled(
@@ -589,7 +575,7 @@ impl TimelinePanel {
             wa_draw.top() + 0.5,
             Stroke::new(1.0, bae_ui::theme::brighten(color::WORK_AREA, 16)),
         );
-        handle_caps(&p, wa_draw, WORK_AREA_CAP);
+        handle_caps(&p, wa_draw, 5.0);
         for y in [wa.top() - 0.5, wa.bottom() + 0.5] {
             p.hline(ruler.x_range(), y, Stroke::new(1.0, color::APP_BG));
         }
@@ -680,12 +666,9 @@ impl TimelinePanel {
             self.last_work_area = Some(wa);
         }
         self.work_area_ui(ui, cx, session, info, wa, (ws, we));
-        // Comp markers on the work area row, the marker bin at its right end (AE);
+        // Comp markers on the work area row, the marker bin right of it (AE);
         // drawn last, so they take the clicks.
-        let strip = Rect::from_min_max(
-            pos2(ruler.left(), wa.top()),
-            pos2(ruler.right(), wa.bottom()),
-        );
+        let strip = Rect::from_x_y_ranges(ruler.left()..=head.right(), wa.y_range());
         self.comp_markers_ui(ui, cx, session, info, axis, strip);
     }
 

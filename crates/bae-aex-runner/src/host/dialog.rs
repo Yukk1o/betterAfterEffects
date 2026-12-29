@@ -105,10 +105,10 @@ pub(crate) fn pointer() -> Option<ae::PF_Point> {
 }
 
 #[cfg(windows)]
-pub(super) static OWNER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static OWNER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(windows)]
-pub(super) fn owner() -> Option<*mut c_void> {
+pub(crate) fn owner() -> Option<*mut c_void> {
     let hwnd = OWNER.load(Ordering::Relaxed) as *mut c_void;
     // SAFETY: IsWindow checks an opaque handle even if the editor closed.
     (!hwnd.is_null() && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) } != 0)
@@ -123,7 +123,7 @@ pub(crate) unsafe extern "C" fn main_hwnd(out: *mut c_void) -> ae::A_Err {
 
 /// An application that can show windows, without an icon in the Dock.
 #[cfg(target_os = "macos")]
-pub(super) fn application() -> *mut objc2::runtime::AnyObject {
+pub(crate) fn application() -> *mut objc2::runtime::AnyObject {
     use objc2::{class, msg_send};
     #[link(name = "AppKit", kind = "framework")]
     unsafe extern "C" {}
@@ -138,7 +138,7 @@ pub(super) fn application() -> *mut objc2::runtime::AnyObject {
 
 /// Its windows come to the front.
 #[cfg(target_os = "macos")]
-pub(super) fn activate() {
+pub(crate) fn activate() {
     let app = application();
     // SAFETY: as in `application`.
     unsafe {

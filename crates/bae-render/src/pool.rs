@@ -58,6 +58,8 @@ struct Slot {
     token: Arc<()>,
     last_used: u64,
     bytes: u64,
+    /// In the computer's memory: slow, so the next frame looks for room on the card again.
+    away: bool,
     idle_charge: Option<crate::cache::RetainedGpuBytes>,
 }
 
@@ -297,6 +299,7 @@ impl TexturePool {
                 let bytes = u64::from(size[0]) * u64::from(size[1]) * bytes_per_texel(format);
                 self.make_room(bytes);
                 let faults = bae_gpu::Faults::begin();
+                bae_gpu::made_in_computers_memory();
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("bae-render.pool"),
                     size: wgpu::Extent3d {
@@ -329,6 +332,7 @@ impl TexturePool {
                     last_used: frame,
                     idle_charge: None,
                     bytes,
+                    away: bae_gpu::made_in_computers_memory(),
                 });
                 let all = self.slots.iter().map(|s| s.bytes).sum();
                 self.peak = self.peak.max(all);
@@ -467,6 +471,10 @@ impl TexturePool {
             let s = &mut self.slots[i];
             let ago = self.frame - s.last_used;
             let last = ago <= 1;
+            if s.away {
+                gone[i] = true;
+                continue;
+            }
             let kept = |working: &mut u64, large: &mut u64| {
                 (s.bytes <= LARGE || take(large, s.bytes)) && take(working, s.bytes)
             };

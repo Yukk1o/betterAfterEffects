@@ -51,23 +51,8 @@ impl ScriptPackage {
             return Ok(None);
         };
         let mut entries = Vec::new();
-        let locale_path = "locales/zh-CN.toml";
-        let locale: toml::Table = if files.exists(locale_path) {
-            let text = files
-                .read_text(locale_path)
-                .map_err(|e| Diagnostic::error(locale_path, e.to_string()))?;
-            toml::from_str(&text).map_err(|e| Diagnostic::error(locale_path, e.to_string()))?
-        } else {
-            toml::Table::new()
-        };
-        let name_zh = |kind: &str, id: &str| {
-            locale
-                .get(kind)?
-                .get(id)?
-                .get("name")?
-                .as_str()
-                .map(str::to_owned)
-        };
+        let locale = crate::locale::Locale::read(files)?;
+        let name_zh = |kind: &str, id: &str| locale.get(&[kind, id, "name"]).map(str::to_owned);
         let info = |prefix: &str, id: &str, name: &str, description: &str, params_schema: Value| {
             CommandInfo {
                 id: format!("{prefix}.{}.{id}", m.plugin.id),
