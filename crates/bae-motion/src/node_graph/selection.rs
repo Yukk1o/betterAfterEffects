@@ -113,6 +113,16 @@ impl Graph {
                 if node.get("input_defaults").is_some() && doc["format_version"] == 1 {
                     doc["format_version"] = json!(2);
                 }
+                if kind == "wgsl" {
+                    doc["format_version"] = json!(5);
+                    if let Some(inputs) = copy["operation"]["inputs"].as_array_mut() {
+                        for input in inputs {
+                            if let Some(fields) = input.as_object_mut() {
+                                fields.remove("id");
+                            }
+                        }
+                    }
+                }
                 copy["id"] = json!(id);
                 ids.insert(node["id"].as_str().unwrap(), id);
                 copy["position"] = json!([x + offset[0], y + offset[1]]);

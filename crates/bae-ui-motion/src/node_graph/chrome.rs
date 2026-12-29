@@ -230,6 +230,7 @@ impl GraphPanel {
         if self.inspector
             && self.selected_constant().is_none()
             && self.selected_mapping().is_none()
+            && self.selected_wgsl().is_none()
             && !self
                 .graph
                 .nodes
@@ -258,7 +259,12 @@ impl GraphPanel {
         if self.inspector {
             let mut props = area;
             if area.width() >= 580.0 {
-                props.min.x = area.right() - 238.0;
+                props.min.x = area.right()
+                    - if self.selected_wgsl().is_some() {
+                        (area.width() * 0.48).min(386.)
+                    } else {
+                        238.
+                    };
             }
             area.max.x = props.left();
             ui.painter().vline(
@@ -439,6 +445,7 @@ impl GraphPanel {
             if self.inspector
                 || self.selected_constant().is_some()
                 || self.selected_mapping().is_some()
+                || self.selected_wgsl().is_some()
                 || self.graph.plan.is_some_and(|p| p.gradient.is_some())
             {
                 if tool(ui, Glyph::Sliders, "Node settings", true, self.inspector).clicked() {
@@ -708,7 +715,9 @@ impl GraphPanel {
         ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(tr(if mapping.is_some() {
+                RichText::new(tr(if self.selected_wgsl().is_some() {
+                    "WGSL"
+                } else if mapping.is_some() {
                     "UV Mapping"
                 } else if constant.is_some() {
                     "Node settings"
@@ -724,6 +733,10 @@ impl GraphPanel {
                 }
             });
         });
+        if let Some(i) = self.selected_wgsl() {
+            self.wgsl_properties(ui, i);
+            return;
+        }
         if let Some(i) = mapping {
             self.mapping_properties(ui, i);
             return;

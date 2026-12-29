@@ -32,7 +32,7 @@ use image_graph::Operation as Op;
 
 // Keep menu entries, socket filtering and card titles in agreement. Parsing
 // the palette templates is a one-time operation, not per pointer frame.
-type Row = (Entry, Op, image_graph::Ports, image_graph::Ports);
+type Row = (Entry, Op, Vec<PortType>, Vec<PortType>);
 fn catalog() -> &'static [Row] {
     static CATALOG: std::sync::OnceLock<Vec<Row>> = std::sync::OnceLock::new();
     CATALOG.get_or_init(build_catalog)
@@ -42,8 +42,12 @@ fn build_catalog() -> Vec<Row> {
     let mut add = |kind: &'static str, title, group| {
         let op = template(kind).expect("valid palette entry");
         let (ins, outs) = op.ports().unwrap();
+        let ins = ins.into_iter().map(|(_, ty)| ty).collect();
+        let outs = outs.into_iter().map(|(_, ty)| ty).collect();
         rows.push((Entry { kind, title, group }, op, ins, outs));
     };
+    add("wgsl", "WGSL", "Sources");
+    add("wgsl:filter", "WGSL Filter", "Color processing");
     for (kind, title) in [
         ("uv", "UV"),
         ("image", "Image"),
@@ -159,7 +163,7 @@ fn choices(graph: &Graph, wire: Option<(Socket, bool)>, query: &str) -> Vec<Entr
             let ports = if output { ins } else { outs };
             if !ports
                 .iter()
-                .any(|(_, ty)| Some(*ty) == graph.port_type(s, output))
+                .any(|ty| Some(*ty) == graph.port_type(s, output))
             {
                 continue;
             }
@@ -392,7 +396,8 @@ impl GraphPanel {
             return;
         }
         let expanded = kind == "gradient" || has_gradient(&self.graph);
-        let Some((ins, outs)) = template(kind).and_then(|op| op.ports()) else {
+        let Some(op) = template(kind) else { return };
+        let Some((ins, outs)) = op.ports() else {
             return;
         };
         let size = node_size(kind, ins.len().max(outs.len()), expanded);
@@ -467,6 +472,9 @@ impl GraphPanel {
             let i = self.graph.nodes.len() - 1;
             self.folded.remove(&self.graph.nodes[i].id);
             self.selected = vec![i];
+            if self.graph.nodes[i].operation.kind == "wgsl" {
+                self.inspector = true;
+            }
             self.view = place
                 .filter(|p| p.visible.contains_rect(Rect::from_min_size(position, size)))
                 .map(|p| p.view);

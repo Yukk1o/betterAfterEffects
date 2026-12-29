@@ -136,6 +136,14 @@ impl Node {
 /// Palette keys never become executable operations until they match a typed signature.
 pub fn template(kind: &str) -> Option<Op> {
     let op = match kind {
+        "wgsl" => serde_json::from_value(json!({"kind":"wgsl",
+            "inputs":[{"key":"rate","type":"float","default":1.,"range":[0.,6.]}],
+            "outputs":[{"key":"color","type":"color","expression":"vec4f(uv,0.5+0.5*sin(rate*time),1)"}]
+        })).ok()?,
+        "wgsl:filter" => serde_json::from_value(json!({"kind":"wgsl",
+            "inputs":[{"key":"source","type":"color"},{"key":"gain","type":"float","default":1.,"range":[0.,4.]}],
+            "outputs":[{"key":"color","type":"color","expression":"vec4f(source.rgb*gain,source.a)"}]
+        })).ok()?,
         "image" => Op::Image {
             source: "input".into(),
         },
@@ -247,10 +255,41 @@ impl Graph {
             node["input_defaults"] = example["nodes"][1]["input_defaults"].clone();
         }
         self.edit(|doc| {
+            if node["operation"]["kind"] == "wgsl" {
+                doc["format_version"] = json!(5);
+            }
             if node.get("input_defaults").is_some() && doc["format_version"] == 1 {
                 doc["format_version"] = json!(2);
             }
             doc["nodes"].as_array_mut().unwrap().push(node.take());
+        })
+    }
+
+    /// Preserve wire endpoints by name, including when socket rows change order.
+    pub fn set_wgsl(&self, index: usize, op: &Op) -> Result<Self, GraphError> {
+        let node = self.nodes.get(index).ok_or(GraphError::Node)?;
+        if node.operation.kind != "wgsl"
+            || !matches!(op, Op::Wgsl { .. })
+            || op.validate_expression().is_err()
+        {
+            return Err(GraphError::Node);
+        }
+        let (ins, outs) = op.ports().ok_or(GraphError::Node)?;
+        for &(from, to) in &self.wires {
+            for (socket, output, ports) in [(from, true, &outs), (to, false, &ins)] {
+                if socket.node == index
+                    && !ports.iter().any(|&(key, ty)| {
+                        self.port(socket, output) == Some(key)
+                            && self.port_type(socket, output) == Some(ty)
+                    })
+                {
+                    return Err(GraphError::Connection);
+                }
+            }
+        }
+        self.edit(|doc| {
+            doc["format_version"] = json!(5);
+            doc["nodes"][index]["operation"] = json!(op);
         })
     }
 
@@ -414,7 +453,7 @@ impl Graph {
             return Err(GraphError::Limit);
         }
         let mut doc: Document = serde_json::from_slice(bytes).map_err(|_| GraphError::Format)?;
-        if doc.format != "baegraph" || !(1..=3).contains(&doc.format_version) {
+        if doc.format != "baegraph" || !(1..=5).contains(&doc.format_version) {
             return Err(GraphError::Format);
         }
         let plan = compile(bytes);
@@ -696,6 +735,42 @@ mod tests {
     }
 
     #[test]
+    fn wgsl_editing_preserves_named_wires_and_rejects_dangling_ports() {
+        let g = Graph::parse(bae_model::effect::image_graph::SOLID)
+            .unwrap()
+            .add_node("wgsl:filter", [0., 0.])
+            .unwrap();
+        let (from, to) = g.wires[0];
+        let socket = Socket {
+            node: g.nodes.len() - 1,
+            row: 0,
+        };
+        let g = g
+            .connect(from, socket)
+            .unwrap()
+            .connect(socket, to)
+            .unwrap();
+        assert!(g.plan.is_some());
+        let mut op = template("wgsl:filter").unwrap();
+        if let Op::Wgsl { inputs, .. } = &mut op {
+            inputs.reverse()
+        }
+        let g = g.set_wgsl(socket.node, &op).unwrap();
+        assert!(
+            g.wires
+                .iter()
+                .any(|(_, b)| b.node == socket.node && b.row == 1)
+        );
+        assert!(Graph::parse(g.source.as_bytes()).unwrap().plan.is_some());
+        if let Op::Wgsl { outputs, .. } = &mut op {
+            outputs[0].key = "renamed".into()
+        }
+        assert_eq!(
+            g.set_wgsl(socket.node, &op).unwrap_err(),
+            GraphError::Connection
+        );
+    }
+    #[test]
     fn rejects_unmarked_files_and_future_versions() {
         assert_eq!(
             modified(|d| {
@@ -705,7 +780,7 @@ mod tests {
             GraphError::Format
         );
         assert_eq!(
-            modified(|d| d["format_version"] = json!(4)).unwrap_err(),
+            modified(|d| d["format_version"] = json!(6)).unwrap_err(),
             GraphError::Format
         );
     }

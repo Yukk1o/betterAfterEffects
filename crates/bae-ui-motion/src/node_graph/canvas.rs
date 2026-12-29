@@ -281,13 +281,15 @@ impl GraphPanel {
         }
         if let Hit::Node(i) = hovered
             && self.graph.editable()
-            && (self.graph.nodes[i].operation.kind == "uv_mapping"
-                || self.graph.nodes[i]
-                    .operation
-                    .typed
-                    .as_ref()
-                    .and_then(image_graph::Operation::constant)
-                    .is_some())
+            && (matches!(
+                self.graph.nodes[i].operation.kind.as_str(),
+                "wgsl" | "uv_mapping"
+            ) || self.graph.nodes[i]
+                .operation
+                .typed
+                .as_ref()
+                .and_then(image_graph::Operation::constant)
+                .is_some())
             && bae_ui::clicks::double_clicked(&canvas)
         {
             self.choose(i, false);
@@ -709,7 +711,9 @@ impl GraphPanel {
                         if connected || hot { tint } else { color::FIELD },
                         Stroke::new(if connected { 0.0 } else { 1.6 }, tint),
                     );
-                    let port_label = if port == "coordinate" && palette::pixel_sample(node) {
+                    let port_label = if node.operation.kind == "wgsl" {
+                        port.as_str()
+                    } else if port == "coordinate" && palette::pixel_sample(node) {
                         tr("Pixel XY")
                     } else {
                         label(port)

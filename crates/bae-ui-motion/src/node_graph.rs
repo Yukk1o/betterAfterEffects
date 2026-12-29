@@ -20,8 +20,26 @@ mod gradient;
 mod paint;
 mod palette;
 mod selection;
+mod wgsl;
 
 const ZH: &[(&str, &str)] = &[
+    ("WGSL Filter", "WGSL 滤镜"),
+    ("WGSL inputs", "WGSL 输入"),
+    ("WGSL outputs", "WGSL 输出"),
+    ("New input", "添加输入"),
+    ("New output", "添加输出"),
+    ("Apply ports", "应用端口"),
+    ("Default value", "默认值"),
+    ("Expose in plugin", "导出控件"),
+    ("Slider", "滑块"),
+    ("Popup", "下拉框"),
+    ("Checkbox", "复选框"),
+    ("Angle", "角度"),
+    ("Required wire", "必须接线"),
+    ("Display name", "显示名称"),
+    ("Options (one per line)", "选项（每行一项）"),
+    ("Revert draft", "还原草稿"),
+    ("Disconnect affected wires first", "请先断开受影响的连线"),
     ("Node Graph", "节点图"),
     ("Graphs and templates", "打开节点图与模板"),
     ("Gradient settings", "渐变参数"),
@@ -223,6 +241,7 @@ struct GraphPanel {
     draft: gradient::Draft,
     folded: HashSet<String>,
     palette: palette::Palette,
+    wgsl: Option<wgsl::Draft>,
 }
 
 #[derive(Clone, Copy)]
@@ -383,6 +402,7 @@ fn label(key: &str) -> &str {
         "a" => "A",
         "radius" => tr("Radius"),
         "depth" => tr("Depth"),
+        "wgsl" => "WGSL",
         "width" => tr("Width"),
         "source" => tr("Source"),
         "smoothness" => tr("Smoothness"),
@@ -408,6 +428,7 @@ impl GraphPanel {
             preview: gradient::Preview::default(),
             folded: HashSet::new(),
             palette: palette::Palette::default(),
+            wgsl: None,
         }
     }
 
@@ -435,6 +456,7 @@ impl GraphPanel {
     }
 
     fn history(&mut self, redo: bool) {
+        self.wgsl = None;
         if redo {
             if let Some(next) = self.redo.pop() {
                 self.undo
