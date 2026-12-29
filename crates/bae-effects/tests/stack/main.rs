@@ -10,6 +10,8 @@ use bae_model::{AuthorId, CommandRegistry, EffectDef, PrimPath, Project, Stage, 
 use bae_render::{AnimEvaluator, CompEvaluator, Effect, OutputAlpha, RenderRequest, Renderer};
 use serde_json::{Value as Json, json};
 
+mod image_graph;
+
 struct Fx {
     stage: Stage,
     reg: CommandRegistry,

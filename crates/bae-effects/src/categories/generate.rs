@@ -1,4 +1,5 @@
 mod cc;
+mod image_graph;
 mod native;
 pub(crate) mod strokes;
 use crate::Registry;
@@ -7,6 +8,7 @@ use super::packages;
 
 pub(crate) fn register(registry: &mut Registry) {
     use self::native::*;
+    image_graph::register(registry);
     registry.native(
         prewarm,
         [
