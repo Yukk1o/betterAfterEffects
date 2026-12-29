@@ -1087,7 +1087,7 @@ impl Document {
     }
 
     /// Window title: project name, with AE's `*` after it while there are unsaved
-    /// changes ("BAE - MyFilm.bae *").
+    /// changes ("BAE Enhanced - MyFilm.bae *").
     /// A version shown read-only follows ("… - Version 2 (Read Only)").
     pub fn title(&self) -> String {
         let mark = if self.is_dirty() { " *" } else { "" };
@@ -1105,7 +1105,7 @@ impl Document {
         });
         format!(
             "{} - {}{mark}{branch}{viewing}",
-            bae_platform::APP_NAME,
+            tr(bae_platform::DISPLAY_NAME),
             self.display_name()
         )
     }

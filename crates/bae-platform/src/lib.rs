@@ -47,7 +47,9 @@ pub use dirs::{AppDirs, OwnFolder, PluginDir, PluginScope};
 pub use settings::{SettingsFile, VersionedSettings};
 pub use single_instance::SingleInstance;
 
-/// Product name shown to users.
+/// English display name. Translate it for the UI.
+pub const DISPLAY_NAME: &str = "BAE Enhanced";
+/// Stable directory name for settings, caches and plug-ins.
 pub const APP_NAME: &str = "BAE";
 /// Executable / CLI name.
 pub const BINARY_NAME: &str = "bae";
@@ -241,9 +243,9 @@ fn explorer_select_arg(path: &std::path::Path) -> String {
 }
 
 /// One-line version string for logs and crash reports, e.g.
-/// `BAE 0.1.0 (aarch64-macos, release)`.
+/// `BAE Enhanced 0.1.0 (aarch64-macos, release)`.
 pub fn version_line() -> String {
-    format!("{APP_NAME} {}", version_details())
+    format!("{DISPLAY_NAME} {}", version_details())
 }
 
 /// Version with build details, e.g. `0.1.0 (aarch64-macos, release)`; clap

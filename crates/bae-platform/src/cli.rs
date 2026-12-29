@@ -349,7 +349,7 @@ impl Invocation {
 /// Builds the full clap command from the registered subcommands.
 pub fn command<'a>(subcommands: impl IntoIterator<Item = &'a CliSubcommand>) -> Command {
     let mut cmd = Command::new(crate::BINARY_NAME)
-        .about("BAE — GPU-first motion graphics and compositing")
+        .about("BAE Enhanced — GPU-first motion graphics and compositing")
         .version(crate::VERSION)
         .long_version(crate::version_details())
         .arg(

@@ -405,7 +405,7 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
                         let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                         eprintln!(
                             "{} is already running{pid} and did not answer: {error}",
-                            bae_platform::APP_NAME
+                            tr(bae_platform::DISPLAY_NAME)
                         );
                         ExitCode::FAILURE
                     }
@@ -820,7 +820,7 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
         if let Err(problem) = updates.finish(true, project.clone()) {
             tracing::error!("the new version is not installed: {problem:?}");
             rfd::MessageDialog::new()
-                .set_title(bae_platform::APP_NAME)
+                .set_title(tr(bae_platform::DISPLAY_NAME))
                 .set_description(problem.sentence())
                 .show();
             drop(instance);
@@ -852,7 +852,7 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
                 .set_title(if safe {
                     tr("Start in Safe Mode...")
                 } else {
-                    bae_platform::APP_NAME
+                    tr(bae_platform::DISPLAY_NAME)
                 })
                 .set_description(error.to_string())
                 .show();
@@ -1140,7 +1140,7 @@ impl Shell {
         // resizing, rounded corners and shadow.
         let attributes = egui_winit::create_winit_window_attributes(
             &egui::Context::default(),
-            bae_ui::titlebar::viewport_builder(bae_platform::APP_NAME),
+            bae_ui::titlebar::viewport_builder(tr(bae_platform::DISPLAY_NAME)),
         );
         // Hidden until the accesskit adapter exists (it must be created before
         // the window is first shown); `resumed` shows it.

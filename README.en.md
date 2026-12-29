@@ -1,3 +1,7 @@
+> **[BAE Enhanced](https://github.com/Yukk1o/BAE-Enhanced)** · [Templates and build instructions](https://github.com/Yukk1o/BAE-Enhanced#readme)
+>
+> Open Window → Node Graph, choose a template and add it to a layer. The upstream downloads below do not include the node editor.
+
 <h1 align="center">
   <img src="assets/icons/app/bae.svg" alt="" width="56" valign="middle"> BAE
 </h1>

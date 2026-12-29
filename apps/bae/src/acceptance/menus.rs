@@ -677,7 +677,7 @@ fn home_blocks_panel_keys_and_reports_modal() {
         h.state().dialogs.suggested.is_empty(),
         "Cmd+S opened Save As behind the modal"
     );
-    assert!(find_text(&h, "Welcome to BAE").is_some());
+    assert!(find_text(&h, "Welcome to BAE Enhanced").is_some());
     key(&mut h, Modifiers::NONE, Key::Escape);
     assert!(!h.state().workspace.modal_open(h.state().app.resources()));
     new_comp(&mut h);
@@ -696,9 +696,9 @@ fn shortcuts_that_open_something_close_home() {
     let mut h = gui_with(g);
     settle(&mut h);
     key(&mut h, Modifiers::COMMAND, Key::D);
-    assert!(find_text(&h, "Welcome to BAE").is_some(), "Cmd+D");
+    assert!(find_text(&h, "Welcome to BAE Enhanced").is_some(), "Cmd+D");
     key(&mut h, Modifiers::COMMAND, Key::N);
-    assert!(find_text(&h, "Welcome to BAE").is_none(), "Cmd+N");
+    assert!(find_text(&h, "Welcome to BAE Enhanced").is_none(), "Cmd+N");
     assert!(dialog_open(&h));
     key(&mut h, Modifiers::NONE, Key::Escape);
     assert!(!h.state().workspace.modal_open(h.state().app.resources()));

@@ -185,7 +185,7 @@ pub(crate) const SHELL_ACTIONS: &[(&str, &str)] = &[
     (ids::UNDO, "Undo"),
     (ids::REDO, "Redo"),
     (ids::QUIT, "Quit"),
-    (ids::ABOUT, "About BAE"),
+    (ids::ABOUT, "About BAE Enhanced"),
     (ids::KEYBOARD_SHORTCUTS, "Keyboard Shortcuts"),
     (ids::NEW_PROJECT, "New Project"),
     (ids::OPEN_PROJECT, "Open Project..."),

@@ -10,6 +10,8 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
 
 use crate::i18n::tr;
 
+const ENHANCED_REPOSITORY: &str = "https://github.com/Yukk1o/BAE-Enhanced";
+
 /// The page's id in Preferences.
 pub const PAGE: &str = "about";
 /// What the shell runs: they need to know the graphics card and BAE's folders.
@@ -111,8 +113,16 @@ impl About {
         });
         ui.add_space(14.0);
         dialog::group(ui, tr("Repository"), |ui| {
-            if widgets::link(ui, short(links::REPOSITORY)).clicked() {
-                open(links::REPOSITORY);
+            for (label, address) in [
+                (bae_platform::DISPLAY_NAME, ENHANCED_REPOSITORY),
+                ("Upstream Repository", links::REPOSITORY),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr(label));
+                    if widgets::link(ui, short(address)).clicked() {
+                        open(address);
+                    }
+                });
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -278,6 +288,7 @@ mod tests {
         };
         let places = crate::ui::downloads::places(None);
         for (label, address) in [
+            (short(ENHANCED_REPOSITORY), ENHANCED_REPOSITORY.to_owned()),
             (short(links::REPOSITORY), links::REPOSITORY.to_owned()),
             (
                 tr("What's New"),

@@ -152,7 +152,7 @@ pub(super) fn about_version() -> String {
     };
     format!(
         "{} {} ({}-{}, {build})",
-        bae_platform::APP_NAME,
+        tr(bae_platform::DISPLAY_NAME),
         bae_platform::VERSION,
         std::env::consts::ARCH,
         std::env::consts::OS
@@ -378,9 +378,10 @@ pub(crate) fn hardware_information(
                     .unwrap_or_else(|| "—".to_owned())
             };
             let body = format!(
-                "{} {}\nBAE ({})   {} {}",
+                "{} {}\n{} ({})   {} {}",
                 tr("Installed RAM:"),
                 show(bae_platform::memory::total_bytes()),
+                tr(bae_platform::DISPLAY_NAME),
                 std::process::id(),
                 tr("Resident Memory:"),
                 show(bae_platform::memory::resident_bytes())

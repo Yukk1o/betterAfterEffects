@@ -455,7 +455,7 @@ fn chinese_ui_names_new_items_in_chinese() {
         }
     };
     settle(&mut h);
-    assert_eq!(h.state().doc.title(), "BAE - 未命名项目");
+    assert_eq!(h.state().doc.title(), "BAE增强版 - 未命名项目");
     check(&h, "start", &mut problems);
 
     let made = make_everything(&mut h);
@@ -588,6 +588,7 @@ fn chinese_ui_names_new_items_in_chinese() {
     h.state_mut().invoke(Invocation::new(ids::ABOUT));
     settle(&mut h);
     let texts = a11y_texts(&h);
+    assert!(texts.iter().any(|t| t.contains("BAE增强版")), "{texts:?}");
     let build = if cfg!(debug_assertions) {
         "调试版"
     } else {

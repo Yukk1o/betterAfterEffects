@@ -1332,7 +1332,10 @@ fn menu_bar_follows_the_ae_catalog() {
         "Windows: Edit > Preferences"
     );
     assert_eq!(!cfg!(target_os = "macos"), has("File > Exit"));
-    assert_eq!(!cfg!(target_os = "macos"), has("Help > About BAE..."));
+    assert_eq!(
+        !cfg!(target_os = "macos"),
+        has("Help > About BAE Enhanced...")
+    );
 }
 
 /// Menu items show the shortcut bound to the same invocation; the global

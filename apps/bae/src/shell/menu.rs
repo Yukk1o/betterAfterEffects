@@ -453,7 +453,7 @@ impl AppMenu {
             if title == APP_MENU {
                 // The macOS application menu, under the application's name.
                 if cfg!(target_os = "macos") {
-                    let app = Submenu::new(bae_platform::APP_NAME, true);
+                    let app = Submenu::new(tr(bae_platform::DISPLAY_NAME), true);
                     append_entries(&app, entries, &mut items, &mut special)?;
                     menu.append(&app)?;
                 }

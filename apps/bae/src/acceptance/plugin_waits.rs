@@ -17,7 +17,7 @@ fn a_plugin_that_waits_is_said_over_home() {
             h.state_mut().workspace.start_without_project();
         }
         settle(&mut h);
-        assert_eq!(find_text(&h, "Welcome to BAE").is_some(), home);
+        assert_eq!(find_text(&h, "Welcome to BAE Enhanced").is_some(), home);
         let (text, action) = notice(&waiting);
         let (link, status) = (action.label.clone(), &mut h.state_mut().status);
         status.say(text.clone());
@@ -32,6 +32,6 @@ fn a_plugin_that_waits_is_said_over_home() {
         assert_eq!(dispatched.len(), 1, "home {home}: {dispatched:?}");
         assert_eq!(dispatched[0].id, SHOW);
         assert_eq!(dispatched[0].params["plugin"], "folder/Some Glow.aex");
-        assert_eq!(find_text(&h, "Welcome to BAE").is_some(), home);
+        assert_eq!(find_text(&h, "Welcome to BAE Enhanced").is_some(), home);
     }
 }

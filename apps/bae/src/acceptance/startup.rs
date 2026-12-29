@@ -7,7 +7,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
 use super::*;
 
-const WELCOME: &str = "Welcome to BAE";
+const WELCOME: &str = "Welcome to BAE Enhanced";
 
 fn first_launch() -> Ui {
     let mut g = Gui::new();
@@ -107,6 +107,7 @@ fn home_takes_clicks_and_shortcuts() {
 fn version_line_and_about() {
     let line = bae_platform::version_line();
     println!("version line: {line}");
+    assert!(line.starts_with("BAE Enhanced "));
     assert!(line.contains(bae_platform::VERSION));
     let mut h = gui();
     h.state_mut().invoke(Invocation::new(ids::ABOUT));

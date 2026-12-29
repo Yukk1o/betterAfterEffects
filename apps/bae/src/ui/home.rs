@@ -148,7 +148,7 @@ fn contents(ui: &egui::Ui, r: Rect, recent: &[Row], now: u64) -> Option<Choice> 
     p.text(
         pos2(mid, r.top() + 156.0),
         Align2::CENTER_CENTER,
-        tr("Welcome to BAE"),
+        tr("Welcome to BAE Enhanced"),
         FontId::proportional(28.0),
         TEXT,
     );

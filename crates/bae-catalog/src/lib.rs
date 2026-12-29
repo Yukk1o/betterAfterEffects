@@ -158,8 +158,11 @@ pub fn mac_title(title: &str) -> &str {
 
 /// The English title shown on the platform BAE runs on.
 pub fn shown_title(title: &str) -> &str {
-    // Until somebody has opened such copies in the After Effects they are for.
     match title {
+        "About BAE..." => return "About BAE Enhanced...",
+        "Hide BAE" => return "Hide BAE Enhanced",
+        "Quit BAE" => return "Quit BAE Enhanced",
+        // Until somebody has opened such copies in the After Effects they are for.
         "Save a Copy As 25.x..." => return "Save a Copy As 25.x... (Test)",
         "Save a Copy As 24.x..." => return "Save a Copy As 24.x... (Test)",
         "Save a Copy As 23.x..." => return "Save a Copy As 23.x... (Test)",

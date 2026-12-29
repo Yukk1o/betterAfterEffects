@@ -84,7 +84,7 @@ const ZH: &[(&str, &str)] = &[
     ("Can’t Redo", "无法重做"),
     ("File", "文件"),
     ("Help", "帮助"),
-    ("Quit BAE", "退出 BAE"),
+    ("Quit BAE Enhanced", "退出 BAE增强版"),
     (
         "Restart BAE with installed plugins disabled for this session?",
         "重新启动 BAE，并在本次运行中停用已安装的插件？",
@@ -235,7 +235,7 @@ const ZH: &[(&str, &str)] = &[
     ("Save As", "另存为"),
     ("BAE Project", "BAE 项目"),
     // Windows Explorer: the default verb of `.bae` project folders.
-    ("Open in BAE", "用 BAE 打开"),
+    ("Open in BAE Enhanced", "用 BAE增强版 打开"),
     ("BAE Package", "BAE 打包项目"),
     (
         "BAE Project (.bae, .baez, project.json)",

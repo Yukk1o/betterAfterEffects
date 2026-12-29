@@ -129,7 +129,11 @@ fn save_as_bae_and_baez_round_trip_exactly() {
     no_surprises(&h);
     assert!(bae.is_file(), "{} not written", bae.display());
     assert_eq!(h.state().doc.location(), Some(bae.as_path()));
-    assert_eq!(title(&h), "BAE - 动画 工程 v1.2.bae", "mark not cleared");
+    assert_eq!(
+        title(&h),
+        "BAE Enhanced - 动画 工程 v1.2.bae",
+        "mark not cleared"
+    );
     assert_eq!(h.state().dialogs.suggested, ["Untitled Project.bae"]);
     assert_eq!(export_file(&bae), before, ".bae round trip differs");
 
@@ -347,13 +351,13 @@ fn finder_open_goes_through_the_open_flow() {
     let mut home = gui();
     home.state_mut().workspace.start_without_project();
     settle(&mut home);
-    assert!(find_text(&home, "Welcome to BAE").is_some());
+    assert!(find_text(&home, "Welcome to BAE Enhanced").is_some());
     home.state_mut()
         .invoke(open_files_invocation(std::slice::from_ref(&folder)).unwrap());
     settle(&mut home);
     assert_eq!(home.state().doc.location(), Some(folder.as_path()));
     assert!(home.state().active_comp().is_some());
-    assert!(find_text(&home, "Welcome to BAE").is_none());
+    assert!(find_text(&home, "Welcome to BAE Enhanced").is_none());
 
     for (i, (target, choice)) in [
         (&folder, UnsavedChoice::Cancel),
