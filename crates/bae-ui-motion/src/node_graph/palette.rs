@@ -400,7 +400,8 @@ impl GraphPanel {
         let Some((ins, outs)) = op.ports() else {
             return;
         };
-        let size = node_size(kind, ins.len().max(outs.len()), expanded);
+        let offset = input_offset(kind, outs.len());
+        let size = node_size(kind, (offset + ins.len()).max(outs.len()), expanded);
         let place = self.palette.place;
         let wire = place.and_then(|p| p.wire);
         let mut position = match place {
@@ -412,6 +413,7 @@ impl GraphPanel {
                         .iter()
                         .position(|(_, ty)| Some(*ty) == self.graph.port_type(s, output))
                         .unwrap_or(0);
+                    let row = if output { row + offset } else { row };
                     pos -= vec2(
                         if output { 0.0 } else { WIDTH },
                         HEADER + ROW * (row as f32 + 0.5),

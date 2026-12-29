@@ -24,13 +24,29 @@ mod wgsl;
 
 const ZH: &[(&str, &str)] = &[
     ("WGSL Filter", "WGSL 滤镜"),
-    ("WGSL inputs", "WGSL 输入"),
-    ("WGSL outputs", "WGSL 输出"),
+    ("Parameters", "参数"),
+    ("Control settings", "控件设置"),
+    ("Output expressions", "输出表达式"),
+    ("Input ports", "输入端口"),
+    ("Port key", "端口键名"),
+    ("Control type", "控件类型"),
+    ("Value range", "取值范围"),
+    ("Connected", "已连接"),
+    ("Wire required", "等待接线"),
+    (
+        "Wire takes priority over the default value",
+        "连线会覆盖默认值",
+    ),
+    (
+        "Show in Effect Controls when disconnected",
+        "未接线时在效果控件中显示",
+    ),
+    ("Output ports", "输出端口"),
     ("New input", "添加输入"),
     ("New output", "添加输出"),
-    ("Apply ports", "应用端口"),
+    ("Apply changes", "应用更改"),
     ("Default value", "默认值"),
-    ("Expose in plugin", "导出控件"),
+    ("Expose control", "公开控件"),
     ("Slider", "滑块"),
     ("Popup", "下拉框"),
     ("Checkbox", "复选框"),
@@ -38,7 +54,7 @@ const ZH: &[(&str, &str)] = &[
     ("Required wire", "必须接线"),
     ("Display name", "显示名称"),
     ("Options (one per line)", "选项（每行一项）"),
-    ("Revert draft", "还原草稿"),
+    ("Revert", "还原"),
     ("Disconnect affected wires first", "请先断开受影响的连线"),
     ("Node Graph", "节点图"),
     ("Graphs and templates", "打开节点图与模板"),
@@ -274,6 +290,7 @@ const FOLDED_ROW: f32 = 17.0;
 struct Card {
     rect: Rect,
     folded: bool,
+    input_offset: usize,
 }
 
 impl Card {
@@ -281,6 +298,7 @@ impl Card {
         let offset = if self.folded {
             HEADER * 0.5 + FOLDED_ROW * row as f32
         } else {
+            let row = if output { row } else { row + self.input_offset };
             HEADER + ROW * (row as f32 + 0.5)
         };
         pos2(
@@ -301,6 +319,14 @@ impl Card {
     }
 }
 
+// WGSL reserves a separate row for each input so a default editor can sit opposite it.
+fn input_offset(kind: &str, outputs: usize) -> usize {
+    if matches!(kind, "wgsl" | "wgsl:filter") {
+        outputs
+    } else {
+        0
+    }
+}
 fn bounds(node: &Node, expanded: bool, folded: bool) -> Rect {
     let rows = node.inputs.len().max(node.outputs.len());
     Rect::from_min_size(
@@ -308,7 +334,12 @@ fn bounds(node: &Node, expanded: bool, folded: bool) -> Rect {
         if folded {
             vec2(WIDTH, HEADER + rows.saturating_sub(1) as f32 * FOLDED_ROW)
         } else {
-            node_size(&node.operation.kind, rows, expanded)
+            let offset = input_offset(&node.operation.kind, node.outputs.len());
+            node_size(
+                &node.operation.kind,
+                rows.max(offset + node.inputs.len()),
+                expanded,
+            )
         },
     )
 }

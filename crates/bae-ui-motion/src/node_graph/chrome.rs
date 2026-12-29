@@ -279,9 +279,13 @@ impl GraphPanel {
                     .layout(Layout::top_down(Align::Min)),
             );
             side.set_clip_rect(ui.clip_rect().intersect(props));
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(&mut side, |ui| self.properties(ui));
+            if let Some(i) = self.selected_wgsl() {
+                self.wgsl_properties(&mut side, i);
+            } else {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(&mut side, |ui| self.properties(ui));
+            }
         }
         if area.is_positive() {
             let mut canvas = ui.new_child(
@@ -505,7 +509,7 @@ impl GraphPanel {
         let status = self.status();
         let title = status.unwrap_or_else(|| tr("Select one image layer."));
         let fg = if status.is_some() {
-            paint::COLOR
+            paint::WARNING
         } else {
             color::TEXT
         };
@@ -604,7 +608,7 @@ impl GraphPanel {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
                 let fg = if status.is_some() || hint.is_some() {
-                    paint::COLOR
+                    paint::WARNING
                 } else {
                     color::TEXT_STRONG
                 };
@@ -715,9 +719,7 @@ impl GraphPanel {
         ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(tr(if self.selected_wgsl().is_some() {
-                    "WGSL"
-                } else if mapping.is_some() {
+                RichText::new(tr(if mapping.is_some() {
                     "UV Mapping"
                 } else if constant.is_some() {
                     "Node settings"
@@ -733,10 +735,6 @@ impl GraphPanel {
                 }
             });
         });
-        if let Some(i) = self.selected_wgsl() {
-            self.wgsl_properties(ui, i);
-            return;
-        }
         if let Some(i) = mapping {
             self.mapping_properties(ui, i);
             return;

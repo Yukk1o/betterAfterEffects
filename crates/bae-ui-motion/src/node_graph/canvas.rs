@@ -23,14 +23,9 @@ pub(super) enum Drag {
 }
 
 fn tint(graph: &Graph, s: Socket, output: bool) -> Color32 {
-    match graph.port_type(s, output) {
-        Some(PortType::Vec2) => paint::UV,
-        Some(PortType::Float) => Color32::from_rgb(125, 184, 245),
-        Some(PortType::Vec3) => Color32::from_rgb(227, 147, 190),
-        Some(PortType::Color) => paint::COLOR,
-        Some(PortType::Image) => paint::IMAGE,
-        None => color::ACCENT_HOVER,
-    }
+    graph
+        .port_type(s, output)
+        .map_or(color::ACCENT_HOVER, paint::port_tint)
 }
 
 fn wire(
@@ -168,6 +163,13 @@ fn hit(graph: &Graph, cards: &[Card], z: f32, pos: Pos2) -> Hit {
             {
                 return Hit::Handle(i, index);
             }
+            if card.input_offset > 0
+                && z >= 0.9
+                && (0..graph.nodes[i].inputs.len())
+                    .any(|row| wgsl::inline_rect(card, row, z).contains(pos))
+            {
+                return Hit::Control(i);
+            }
             if graph.nodes[i].operation.kind == "gradient"
                 && graph.plan.is_some_and(|p| p.gradient.is_some())
                 && gradient::controls_at(rect, z, pos)
@@ -254,6 +256,7 @@ impl GraphPanel {
                 Card {
                     rect: Rect::from_min_size(origin + r.min.to_vec2() * z, r.size() * z),
                     folded,
+                    input_offset: input_offset(&node.operation.kind, node.outputs.len()),
                 }
             })
             .collect();
@@ -519,6 +522,7 @@ impl GraphPanel {
             );
         }
         let mut changed = None;
+        let mut inline_edit = None;
         let mut publication = self
             .graph
             .plan
@@ -689,6 +693,29 @@ impl GraphPanel {
                             .wires
                             .iter()
                             .any(|&(a, b)| if output { a == s } else { b == s });
+                    if !output
+                        && card.input_offset > 0
+                        && !card.folded
+                        && !connected
+                        && z >= 0.9
+                        && self.graph.editable()
+                    {
+                        let field = wgsl::inline_rect(card, row, z);
+                        let covered = pointer.is_some_and(|pos| {
+                            field.contains(pos)
+                                && cards[i + 1..].iter().any(|c| c.rect.contains(pos))
+                        });
+                        if let Some(value) = wgsl::inline(
+                            ui,
+                            field,
+                            node,
+                            row,
+                            self.wgsl.as_ref(),
+                            covered || self.drag.is_some(),
+                        ) {
+                            inline_edit = Some((i, row, value));
+                        }
+                    }
                     let mut tint = tint(&self.graph, s, output);
                     if let Some(Drag::Wire(start, side)) = self.drag {
                         if side != output && targets.contains(&s) {
@@ -705,12 +732,20 @@ impl GraphPanel {
                         painter.circle_filled(pos, radius + 4.0, tint.gamma_multiply(0.3));
                     }
                     painter.circle_filled(pos, radius + 1.0, color::FIELD);
-                    painter.circle(
-                        pos,
-                        radius,
-                        if connected || hot { tint } else { color::FIELD },
-                        Stroke::new(if connected { 0.0 } else { 1.6 }, tint),
-                    );
+                    let ty = self.graph.port_type(s, output);
+                    let fill = if connected || hot { tint } else { color::FIELD };
+                    let edge = Stroke::new(if connected { 0. } else { 1.4 }, tint);
+                    if ty == Some(PortType::Image) {
+                        painter.rect(
+                            Rect::from_center_size(pos, Vec2::splat(radius * 2.)),
+                            1.,
+                            fill,
+                            edge,
+                            StrokeKind::Middle,
+                        );
+                    } else {
+                        painter.circle(pos, radius, fill, edge);
+                    }
                     let port_label = if node.operation.kind == "wgsl" {
                         port.as_str()
                     } else if port == "coordinate" && palette::pixel_sample(node) {
@@ -739,8 +774,15 @@ impl GraphPanel {
                         pos2(pos.x, rect.top()),
                         pos2(rect.center().x, rect.bottom()),
                     );
+                    let mut inset = (13. * z).max(6.5);
+                    if z >= 0.8
+                        && let Some(ty) = ty
+                    {
+                        paint::type_mark(&painter, ty, pos + vec2(sign * 15. * z, 0.), z, tint);
+                        inset = 25. * z;
+                    }
                     painter.with_clip_rect(half.intersect(area)).text(
-                        pos + vec2(sign * (13.0 * z).max(6.5), 0.0),
+                        pos + vec2(sign * inset, 0.0),
                         align,
                         if z < 0.7 && port == "coordinate" {
                             if palette::pixel_sample(node) {
@@ -839,6 +881,10 @@ impl GraphPanel {
         // Finish painting the old layout before changing both topology and bounds.
         if let Some((i, edge)) = commit_splice {
             self.splice(i, edge);
+        }
+        if let Some((i, row, value)) = inline_edit {
+            self.inline_value(i, row, value);
+            ui.ctx().request_repaint();
         }
         self.canvas_menu(&canvas);
         if let Some((control, on)) = publication.and_then(|p| p.change) {

@@ -3,9 +3,50 @@ use super::*;
 use bae_ui::icons::{self, Icon};
 use egui::Painter;
 
-pub(super) const UV: Color32 = Color32::from_rgb(94, 207, 179);
-pub(super) const IMAGE: Color32 = Color32::from_rgb(178, 155, 246);
-pub(super) const COLOR: Color32 = Color32::from_rgb(249, 185, 106);
+pub(super) const WARNING: Color32 = Color32::from_rgb(249, 185, 106);
+
+pub(super) fn port_tint(ty: PortType) -> Color32 {
+    match ty {
+        PortType::Float => Color32::from_rgb(127, 185, 255),
+        PortType::Vec2 => Color32::from_rgb(192, 160, 249),
+        PortType::Vec3 => Color32::from_rgb(223, 163, 251),
+        PortType::Color => Color32::from_rgb(108, 214, 176),
+        PortType::Image => Color32::from_rgb(121, 206, 228),
+    }
+}
+
+pub(super) fn type_mark(p: &Painter, ty: PortType, center: Pos2, z: f32, tint: Color32) {
+    let stroke = Stroke::new(z.max(1.), tint);
+    let at = |x, y| center + vec2(x, y) * z;
+    match ty {
+        PortType::Float => {
+            for offset in [-2., 2.] {
+                p.line_segment([at(offset + 1., -4.), at(offset - 1., 4.)], stroke);
+                p.line_segment([at(-4.5, offset), at(4.5, offset)], stroke);
+            }
+        }
+        PortType::Color => {
+            let points = [
+                at(0., -5.),
+                at(3., -0.5),
+                at(3.4, 1.),
+                at(3., 3.),
+                at(1.5, 4.3),
+                at(-1.5, 4.3),
+                at(-3., 3.),
+                at(-3.4, 1.),
+                at(-3., -0.5),
+            ];
+            p.add(egui::Shape::closed_line(points.to_vec(), stroke));
+        }
+        PortType::Vec2 | PortType::Vec3 => {
+            p.line_segment([at(-4., 4.), at(4., -4.)], stroke);
+            p.line_segment([at(-1., -4.), at(4., -4.)], stroke);
+            p.line_segment([at(4., 1.), at(4., -4.)], stroke);
+        }
+        PortType::Image => symbol(p, "image", center, 11. * z, tint),
+    }
+}
 
 pub(super) fn body(z: f32) -> egui::FontId {
     theme::font((theme::metrics::FONT_SIZE * z).clamp(9.5, 17.0))
@@ -90,6 +131,17 @@ pub(super) fn symbol(p: &Painter, kind: &str, center: Pos2, size: f32, hue: Colo
             p.hline(frame.x_range(), center.y, stroke);
             p.vline(center.x, frame.y_range(), stroke);
         }
+        "wgsl" => {
+            for sign in [-1., 1.] {
+                let x = size * sign;
+                let tip = center + vec2(x * 0.51, 0.);
+                for dy in [-0.26, 0.26] {
+                    p.line_segment([tip, center + vec2(x * 0.25, size * dy)], stroke);
+                }
+            }
+            let d = vec2(0.13, -0.44) * size;
+            p.line_segment([center - d, center + d], stroke);
+        }
         "color_math" => {
             p.circle_stroke(center, size * 0.48, stroke);
             let points = (0..=12)
@@ -135,10 +187,10 @@ pub(super) fn card(
 ) {
     let rect = card.rect;
     let kind = node.operation.kind.as_str();
-    let radius = 3;
+    let radius = 6;
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER * z));
     if !card.folded {
-        p.rect_filled(rect, radius, color::ROW);
+        p.rect_filled(rect, radius, color::PANEL);
     }
     let corners = egui::CornerRadius {
         nw: radius,
@@ -149,10 +201,12 @@ pub(super) fn card(
     p.rect_filled(
         if card.folded { rect } else { header },
         corners,
-        if hovered {
-            color::FIELD_HOVER
+        if selected {
+            color::TITLE_BAR
+        } else if hovered {
+            color::BUTTON_ON
         } else {
-            color::FIELD
+            color::ROW
         },
     );
     let edge = if selected {
@@ -171,7 +225,17 @@ pub(super) fn card(
     let symbol_size = (14.0 * z).clamp(8.0, 22.0);
     let center = pos2(rect.left() + 9.0 * z + symbol_size * 0.5, header.center().y);
     let text_x = if z >= 0.44 {
-        symbol(p, kind, center, symbol_size, color::ICON);
+        symbol(
+            p,
+            kind,
+            center,
+            symbol_size,
+            if selected {
+                color::ACCENT_HOVER
+            } else {
+                color::TEXT_STRONG
+            },
+        );
         center.x + symbol_size * 0.5 + 8.0 * z
     } else {
         header.left() + 4.0
@@ -199,8 +263,8 @@ pub(super) fn card(
         pos2(text_x, center.y),
         Align2::LEFT_CENTER,
         title,
-        body(z),
-        color::TEXT,
+        theme::font((13. * z).clamp(9.5, 18.)),
+        color::TEXT_STRONG,
     );
 }
 
