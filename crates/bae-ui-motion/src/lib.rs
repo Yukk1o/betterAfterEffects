@@ -142,7 +142,9 @@ pub fn attr_display_name(
 ) -> String {
     let view = stage.prim(path);
     if let Some(id) = bae_model::effect::param_id(attr)
-        && let Some(layout) = view.as_ref().and_then(bae_model::effect::image_graph::Layout::of)
+        && let Some(layout) = view
+            .as_ref()
+            .and_then(bae_model::effect::image_graph::Layout::of)
         && let Some(field) = layout.field(id)
     {
         return effects::graph_label(field);

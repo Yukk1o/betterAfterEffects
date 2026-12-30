@@ -837,6 +837,22 @@ fn node_graph_controls_have_instance_labels_types_and_stable_pick_whips() {
     let Node::Group { children, .. } = &rows[0] else {
         panic!("missing group")
     };
+    // Graph ports keep their instance labels and precede the shared opacity row.
+    assert_eq!(
+        crate::attr_display_name(&fx.stage, &effect, &attr),
+        def.param(id).unwrap().name
+    );
+    let Some(Node::Group {
+        children: options, ..
+    }) = children.last()
+    else {
+        panic!("missing compositing options")
+    };
+    assert!(matches!(
+        options.as_slice(),
+        [Node::Prop { path, attr, .. }]
+            if path == &effect && attr == bae_model::effect::OPACITY_ATTR
+    ));
     let visible = children
         .iter()
         .filter_map(|n| match n {
