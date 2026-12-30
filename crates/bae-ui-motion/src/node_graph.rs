@@ -132,7 +132,6 @@ const ZH: &[(&str, &str)] = &[
     ("Options (one per line)", "选项（每行一项）"),
     ("Revert", "还原"),
     ("Disconnect affected wires first", "请先断开受影响的连线"),
-    ("Node Graph", "节点图"),
     ("Graphs and templates", "打开节点图与模板"),
     ("Gradient settings", "渐变参数"),
     ("Edit Node Graph", "编辑节点图"),

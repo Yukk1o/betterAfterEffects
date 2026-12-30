@@ -300,6 +300,7 @@ const ZH: &[(&str, &str)] = &[
     ("Composition", "合成"),
     ("Timeline", "时间轴"),
     ("Effect Controls", "效果控件"),
+    ("Node Graph", "节点图"),
     ("Effects & Presets", "效果和预设"),
     ("Preview", "预览"),
     ("Properties", "属性"),

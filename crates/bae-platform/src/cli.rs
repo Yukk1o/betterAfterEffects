@@ -358,9 +358,18 @@ impl Invocation {
 /// Builds the full clap command from the registered subcommands.
 pub fn command<'a>(subcommands: impl IntoIterator<Item = &'a CliSubcommand>) -> Command {
     let mut cmd = Command::new(crate::BINARY_NAME)
-        .about("BAE Enhanced — GPU-first motion graphics and compositing")
+        .about(format!(
+            "{} — {}",
+            crate::DISPLAY_NAME,
+            crate::COMMUNITY_LABEL
+        ))
         .version(crate::VERSION)
-        .long_version(crate::version_details())
+        .long_version(format!(
+            "{} — {} ({})",
+            crate::version_details(),
+            crate::DISPLAY_NAME,
+            crate::COMMUNITY_LABEL
+        ))
         .arg(
             Arg::new("headless")
                 .long("headless")
@@ -694,6 +703,8 @@ mod tests {
         let mut app = app();
         let err = parse_args(&mut app, &["--version"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert!(err.to_string().contains(crate::DISPLAY_NAME));
+        assert!(err.to_string().contains(crate::COMMUNITY_LABEL));
         let help = command(reserved_subcommands().iter())
             .render_help()
             .to_string();
