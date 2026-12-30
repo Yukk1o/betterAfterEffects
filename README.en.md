@@ -2,10 +2,11 @@
   <img src="assets/icons/app/bae.svg" alt="" width="54" valign="middle"> BAE Enhanced
 </h1>
 
-<p align="center">Build effects with nodes and export them as plug-ins for standard BAE.</p>
+<p align="center">Build effects with nodes and export them as plug-ins for standard BAE.<br><sub>Unofficial community build</sub></p>
 
 <p align="center">
-  <strong><a href="https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/desktop.md">Build guide</a></strong> ·
+  <strong><a href="https://github.com/Yukk1o/betterAfterEffects/releases/latest">Download for Windows</a></strong> ·
+  <a href="https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/desktop.md">Build guide</a> ·
   <a href="https://yukk1o.github.io/BAE-Enhanced/">Web editor</a> ·
   <a href="https://github.com/Yukk1o/BAE-Enhanced">Project</a> ·
   <a href="README.md">中文</a>

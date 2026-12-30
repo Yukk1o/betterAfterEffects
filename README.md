@@ -2,10 +2,11 @@
   <img src="assets/icons/app/bae.svg" alt="" width="54" valign="middle"> BAE 增强版
 </h1>
 
-<p align="center">用节点制作效果，导出原版 BAE 插件。</p>
+<p align="center">用节点制作效果，导出原版 BAE 插件。<br><sub>社区版，非官方</sub></p>
 
 <p align="center">
-  <strong><a href="https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/desktop.md">构建指南</a></strong> ·
+  <strong><a href="https://github.com/Yukk1o/betterAfterEffects/releases/latest">下载 Windows 版</a></strong> ·
+  <a href="https://github.com/Yukk1o/BAE-Enhanced/blob/main/docs/desktop.md">构建指南</a> ·
   <a href="https://yukk1o.github.io/BAE-Enhanced/">在线编辑</a> ·
   <a href="https://github.com/Yukk1o/BAE-Enhanced">项目主页</a> ·
   <a href="README.en.md">English</a>
