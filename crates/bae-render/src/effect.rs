@@ -410,7 +410,8 @@ pub struct EffectScene {
     pub light: Option<([f64; 3], [f32; 3])>,
     /// Active composition camera for volumetric effects.
     pub camera: Option<crate::camera::Camera>,
-    /// The default camera the composition keeps ([`crate::RenderComp::default_camera`]).
+    /// The retained camera or, when no camera is active, the composition's
+    /// default view resolved with its pixel aspect ratio.
     pub default_camera: Option<crate::camera::Camera>,
     /// Composition size in pixels.
     pub size: [u32; 2],

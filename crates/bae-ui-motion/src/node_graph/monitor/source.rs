@@ -48,6 +48,7 @@ impl Source {
         cx: &PanelContext<'_>,
         divisor: u32,
         sampled: bool,
+        camera: bool,
     ) -> Result<bool, String> {
         let Some(bound) = self.bound.as_ref() else {
             return Ok(true);
@@ -67,11 +68,18 @@ impl Source {
         self.feed
             .as_mut()
             .unwrap()
-            .update(ui, cx, &bound.comp, divisor, sampled)
+            .update(ui, cx, &bound.comp, divisor, sampled, camera)
     }
 }
 
 impl Monitor {
+    pub(in super::super) fn camera_values(&self) -> Option<image_graph::camera::Values> {
+        if !self.live() {
+            return Some(image_graph::camera::default_values(Preview::SIZE));
+        }
+        self.source.frame()?.camera
+    }
+
     pub(in super::super) fn live(&self) -> bool {
         self.source.live()
     }
@@ -194,7 +202,8 @@ impl Monitor {
         self.output.refresh(graph, edit, None, live);
         self.prepared = true;
         let sampled = self.output.sampled() || branch && self.branch.sampled();
-        let status = self.source.update(ui, cx, divisor, sampled);
+        let camera = self.inspect_camera || self.output.camera() || branch && self.branch.camera();
+        let status = self.source.update(ui, cx, divisor, sampled, camera);
         self.source.waiting = status == Ok(false);
         self.source.error = status.err().map(|e| tr(&e).to_owned());
         if self.source.waiting {

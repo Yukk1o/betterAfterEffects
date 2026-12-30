@@ -45,6 +45,8 @@ pub mod effects;
 pub use categories::matte::fill::content_aware_fill;
 mod finite_loops;
 mod gpu;
+mod graph_camera;
+pub use graph_camera::graph_camera;
 mod ink;
 mod kept_colors;
 mod module;

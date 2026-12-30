@@ -6,6 +6,7 @@ use super::*;
 pub struct Fragment {
     nodes: Vec<(Value, [f32; 2])>,
     edges: Vec<Value>,
+    minimum_version: u32,
 }
 
 impl Graph {
@@ -84,7 +85,19 @@ impl Graph {
             })
             .map(|(i, _)| doc["connections"][i].take())
             .collect();
-        Ok(Fragment { nodes, edges })
+        let minimum_version = self
+            .nodes
+            .iter()
+            .filter(|n| ids.contains(n.id.as_str()))
+            .filter_map(|n| n.operation.typed.as_ref())
+            .map(Op::minimum_version)
+            .max()
+            .unwrap_or(1);
+        Ok(Fragment {
+            nodes,
+            edges,
+            minimum_version,
+        })
     }
 
     pub fn paste_nodes(&self, fragment: &Fragment, offset: [f32; 2]) -> Result<Self, GraphError> {
@@ -100,6 +113,7 @@ impl Graph {
         let mut ids = HashMap::new();
         let mut serial = 0;
         self.edit(|doc| {
+            require_version(doc, fragment.minimum_version);
             for (node, [x, y]) in &fragment.nodes {
                 let mut copy = node.clone();
                 let kind = node["operation"]["kind"].as_str().unwrap();
@@ -113,13 +127,12 @@ impl Graph {
                 if node.get("input_defaults").is_some() && doc["format_version"] == 1 {
                     doc["format_version"] = json!(2);
                 }
-                if kind == "wgsl" {
-                    doc["format_version"] = json!(5);
-                    if let Some(inputs) = copy["operation"]["inputs"].as_array_mut() {
-                        for input in inputs {
-                            if let Some(fields) = input.as_object_mut() {
-                                fields.remove("id");
-                            }
+                if kind == "wgsl"
+                    && let Some(inputs) = copy["operation"]["inputs"].as_array_mut()
+                {
+                    for input in inputs {
+                        if let Some(fields) = input.as_object_mut() {
+                            fields.remove("id");
                         }
                     }
                 }

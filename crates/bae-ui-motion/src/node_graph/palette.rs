@@ -55,6 +55,7 @@ fn build_catalog() -> Vec<Row> {
         ("frame_index", "Frame Index"),
         ("position", "Position"),
         ("resolution", "Resolution"),
+        ("camera", "Composition Camera"),
         ("float", "Scalar"),
         ("vec2", "2D Vector"),
         ("vec3", "3D Vector"),
@@ -71,6 +72,7 @@ fn build_catalog() -> Vec<Row> {
         ("combine_vec3", "Combine 3D"),
         ("splat:vec2", "Scalar to 2D"),
         ("splat:vec3", "Scalar to 3D"),
+        ("project_point", "Project Point"),
     ] {
         add(kind, title, "Vector and Color Channels");
     }

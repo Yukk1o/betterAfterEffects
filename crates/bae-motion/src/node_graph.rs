@@ -16,7 +16,9 @@ pub use bae_model::effect::image_graph::EXAMPLE;
 #[cfg(test)]
 use bae_model::effect::image_graph::INVERT;
 pub use bae_model::effect::image_graph::Type as PortType;
-use bae_model::effect::image_graph::{ColorOp, Input, Operation as Op, Plan, compile};
+use bae_model::effect::image_graph::{
+    ColorOp, FORMAT_VERSION, Input, Operation as Op, Plan, compile,
+};
 // Match the companion's metadata + base64 image budget and default compiler limits.
 const MAX_BYTES: usize = 24 * 1024 * 1024;
 const MAX_NODES: usize = 512;
@@ -130,6 +132,12 @@ impl Node {
                 operation: ColorOp::Invert
             })
         )
+    }
+}
+
+fn require_version(doc: &mut Value, minimum: u32) {
+    if doc["format_version"].as_u64().unwrap_or_default() < u64::from(minimum) {
+        doc["format_version"] = json!(minimum);
     }
 }
 
@@ -255,9 +263,7 @@ impl Graph {
             node["input_defaults"] = example["nodes"][1]["input_defaults"].clone();
         }
         self.edit(|doc| {
-            if node["operation"]["kind"] == "wgsl" {
-                doc["format_version"] = json!(5);
-            }
+            require_version(doc, operation.minimum_version());
             if node.get("input_defaults").is_some() && doc["format_version"] == 1 {
                 doc["format_version"] = json!(2);
             }
@@ -288,7 +294,7 @@ impl Graph {
             }
         }
         self.edit(|doc| {
-            doc["format_version"] = json!(5);
+            require_version(doc, op.minimum_version());
             doc["nodes"][index]["operation"] = json!(op);
         })
     }
@@ -453,7 +459,7 @@ impl Graph {
             return Err(GraphError::Limit);
         }
         let mut doc: Document = serde_json::from_slice(bytes).map_err(|_| GraphError::Format)?;
-        if doc.format != "baegraph" || !(1..=5).contains(&doc.format_version) {
+        if doc.format != "baegraph" || !(1..=FORMAT_VERSION).contains(&doc.format_version) {
             return Err(GraphError::Format);
         }
         let plan = compile(bytes);
@@ -735,6 +741,38 @@ mod tests {
     }
 
     #[test]
+    fn camera_drafts_keep_their_matrix_types_and_format_across_edit_and_paste() {
+        use bae_model::effect::image_graph::{CAMERA_TARGET, SOLID};
+        let camera = Graph::parse(CAMERA_TARGET).unwrap();
+        assert!(camera.plan.unwrap().camera);
+        let matrix = Socket { node: 2, row: 1 };
+        assert_eq!(camera.port_type(matrix, false), Some(PortType::Mat4));
+        let draft = camera.disconnect(matrix).unwrap();
+        assert!(draft.plan.is_none());
+        assert_eq!(
+            draft
+                .connect(Socket { node: 0, row: 1 }, matrix)
+                .unwrap_err(),
+            GraphError::Connection
+        );
+        let wired = draft.connect(Socket { node: 0, row: 10 }, matrix).unwrap();
+        let op = wired.nodes[1].operation.typed.as_ref().unwrap();
+        let edited = wired.set_wgsl(1, op).unwrap();
+        assert!(edited.plan.unwrap().camera);
+        let fragment = edited.copy_nodes(&[0, 1, 2]).unwrap();
+        let base = Graph::parse(SOLID).unwrap();
+        for graph in [
+            base.paste_nodes(&fragment, [20., 10.]).unwrap(),
+            base.add_node("camera", [0., 0.]).unwrap(),
+            base.add_node("project_point", [0., 0.]).unwrap(),
+            camera.add_node("wgsl", [0., 0.]).unwrap(),
+        ] {
+            let doc: Value = serde_json::from_str(&graph.source).unwrap();
+            assert_eq!(doc["format_version"], 6);
+        }
+    }
+
+    #[test]
     fn wgsl_editing_preserves_named_wires_and_rejects_dangling_ports() {
         let g = Graph::parse(bae_model::effect::image_graph::SOLID)
             .unwrap()
@@ -780,7 +818,7 @@ mod tests {
             GraphError::Format
         );
         assert_eq!(
-            modified(|d| d["format_version"] = json!(6)).unwrap_err(),
+            modified(|d| d["format_version"] = json!(FORMAT_VERSION + 1)).unwrap_err(),
             GraphError::Format
         );
     }

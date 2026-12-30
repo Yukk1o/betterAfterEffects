@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-bae-graph-core = { git = "https://github.com/Yukk1o/BAE-Enhanced.git", rev = "97f7bff5d7d9d5847f839f87e2deebbafe978b4c" }
+bae-graph-core = { git = "https://github.com/Yukk1o/BAE-Enhanced.git", rev = "eea1856799097c8980c23695b8d8e6ef36e08f2c" }
 loro.workspace = true
 loro-internal.workspace = true
 serde.workspace = true

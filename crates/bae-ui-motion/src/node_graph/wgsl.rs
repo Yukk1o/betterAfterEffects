@@ -24,7 +24,7 @@ fn input(key: String, ty: PortType) -> Input {
     Input {
         key,
         ty,
-        default: Some(value),
+        default: (ty != PortType::Mat4).then_some(value),
         name: None,
         english_name: None,
         control: None,
@@ -192,6 +192,7 @@ fn port_row(
                     PortType::Float => "float",
                     PortType::Vec2 => "vec2",
                     PortType::Vec3 => "vec3",
+                    PortType::Mat4 => "mat4",
                     _ => "color",
                 })
                 .show_ui(ui, |ui| {
@@ -200,6 +201,7 @@ fn port_row(
                         (PortType::Vec2, "vec2"),
                         (PortType::Vec3, "vec3"),
                         (PortType::Color, "color"),
+                        (PortType::Mat4, "mat4"),
                     ] {
                         ui.selectable_value(ty, kind, name);
                     }
@@ -421,15 +423,20 @@ pub(super) fn inline(
     value(&mut control, &mut p, true);
     if before == p.default { None } else { p.default }
 }
+// Match WgslParam::names so the inspector and Effect Controls use the same fallback.
+fn input_name(p: &Input, lang: Lang) -> &str {
+    let en = p.english_name.as_deref().unwrap_or(&p.key);
+    match lang {
+        Lang::En => en,
+        Lang::Zh => p.name.as_deref().unwrap_or(en),
+    }
+}
+
 fn parameter(ui: &mut Ui, p: &mut Input, linked: bool) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(16., 22.), Sense::hover());
         paint::type_mark(ui.painter(), p.ty, r.center(), 1.2, paint::port_tint(p.ty));
-        let name = p
-            .name
-            .as_ref()
-            .or(p.english_name.as_ref())
-            .unwrap_or(&p.key);
+        let name = input_name(p, bae_ui::i18n::lang());
         let w = (ui.available_width() - 105.).max(38.);
         ui.allocate_ui_with_layout(vec2(w, 22.), Layout::left_to_right(Align::Center), |ui| {
             ui.add(egui::Label::new(RichText::new(name).color(color::TEXT_STRONG)).truncate())
@@ -458,6 +465,12 @@ fn parameter(ui: &mut Ui, p: &mut Input, linked: bool) {
     ui.separator();
 }
 fn input_editor(ui: &mut Ui, p: &mut Input, linked: bool) {
+    if p.ty == PortType::Mat4 {
+        ui.weak(tr(
+            "Connect a mat4 output. Matrix inputs have no editable default.",
+        ));
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         let mut required = p.default.is_none();
         if ui.checkbox(&mut required, tr("Required wire")).changed() {
@@ -493,16 +506,20 @@ fn input_editor(ui: &mut Ui, p: &mut Input, linked: bool) {
     }
     if p.expose.unwrap_or(true) {
         field(ui, "Display name", |ui| {
-            let mut name = p.name.clone().unwrap_or_default();
+            let (slot, hint) = match bae_ui::i18n::lang() {
+                Lang::En => (&mut p.english_name, p.key.as_str()),
+                Lang::Zh => (&mut p.name, p.english_name.as_deref().unwrap_or(&p.key)),
+            };
+            let mut name = slot.clone().unwrap_or_default();
             if ui
                 .add(
                     egui::TextEdit::singleline(&mut name)
                         .desired_width(f32::INFINITY)
-                        .hint_text(&p.key),
+                        .hint_text(hint),
                 )
                 .changed()
             {
-                p.name = (!name.is_empty()).then_some(name);
+                *slot = (!name.is_empty()).then_some(name);
             }
         });
     }
@@ -520,7 +537,7 @@ fn numbers(ui: &mut Ui, v: &mut [f32]) {
     }
 }
 
-const FUNCTIONS: &str = "vec2f vec3f vec4f sin cos abs fract floor ceil sqrt saturate exp sign round length normalize dot distance min max pow step atan2 mix clamp smoothstep";
+const FUNCTIONS: &str = "vec2f vec3f vec4f mat4x4f transpose sin cos abs fract floor ceil sqrt saturate exp sign round length normalize dot distance min max pow step atan2 mix clamp smoothstep";
 fn expression(ui: &mut Ui, code: &mut String, inputs: &[Input]) {
     let mut layout = |ui: &Ui, buf: &dyn egui::TextBuffer, width: f32| {
         let mut job = egui::text::LayoutJob::default();
@@ -739,6 +756,10 @@ impl GraphPanel {
                         remove = Some(j);
                     }
                     if old != p.ty {
+                        if p.ty == PortType::Mat4 {
+                            p.expose = None;
+                            p.id = None;
+                        }
                         if p.default.is_some() {
                             p.default = input(p.key.clone(), p.ty).default;
                         }
@@ -847,6 +868,19 @@ impl GraphPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parameter_labels_follow_effect_controls_in_both_languages() {
+        let mut port = input("offset".into(), PortType::Vec3);
+        port.name = Some("目标偏移".into());
+        assert_eq!(input_name(&port, Lang::En), "offset");
+        assert_eq!(input_name(&port, Lang::Zh), "目标偏移");
+        port.english_name = Some("Target Offset".into());
+        assert_eq!(input_name(&port, Lang::En), "Target Offset");
+        assert_eq!(input_name(&port, Lang::Zh), "目标偏移");
+        port.name = None;
+        assert_eq!(input_name(&port, Lang::Zh), "Target Offset");
+    }
+
     #[test]
     fn inline_edits_share_the_inspector_draft_until_apply() {
         let graph = Graph::parse(image_graph::SOLID)

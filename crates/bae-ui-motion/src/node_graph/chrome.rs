@@ -328,6 +328,8 @@ impl GraphPanel {
             ui.separator();
             for (title, source) in [
                 ("Prism Dial", image_graph::PRISM_DIAL),
+                ("Camera Target", image_graph::CAMERA_TARGET),
+                ("Perspective Grid", image_graph::CAMERA_GRID),
                 ("Pulse Rings", image_graph::PULSE_PORTS),
                 ("Gradient template", EXAMPLE),
                 ("Invert input", image_graph::INVERT),
@@ -719,6 +721,53 @@ impl GraphPanel {
         }
     }
 
+    fn camera_properties(&self, ui: &mut Ui) {
+        let Some(rows) = self.monitor.camera_values() else {
+            ui.weak(tr("Camera unavailable"));
+            return;
+        };
+        let [w, h, lens, active] = rows[6];
+        let state = if !self.monitor.live() {
+            "Sample camera"
+        } else if active > 0. {
+            "Active camera"
+        } else {
+            "Default view"
+        };
+        ui.label(format!("{} · {w:.0} × {h:.0}", tr(state)));
+        ui.separator();
+        egui::Grid::new("camera-values")
+            .num_columns(2)
+            .spacing([8., 5.])
+            .show(ui, |ui| {
+                let mut row = |key: &str, text: String| {
+                    ui.weak(label(key));
+                    ui.monospace(text);
+                    ui.end_row();
+                };
+                row(
+                    "position",
+                    format!("{:.1}  {:.1}  {:.1}", rows[0][3], rows[1][3], rows[2][3]),
+                );
+                row(
+                    "forward",
+                    format!("{:.2}  {:.2}  {:.2}", rows[2][0], rows[2][1], rows[2][2]),
+                );
+                if lens > 0. {
+                    row("zoom", format!("{lens:.1}"));
+                    row("focal_mm", format!("{:.2}", 36. * lens / w));
+                } else {
+                    row("scale", format!("{:.2}×", -lens));
+                }
+            });
+        ui.separator();
+        ui.weak(tr(if self.monitor.live() {
+            "Right-click a matrix to inspect its values. Blue is positive, orange is negative."
+        } else {
+            "Choose a layer input to follow the composition camera."
+        }));
+    }
+
     fn properties(&mut self, ui: &mut Ui) {
         let constant = self.selected_constant();
         let mapping = self.selected_mapping();
@@ -742,6 +791,17 @@ impl GraphPanel {
                 }
             });
         });
+        if let Some(node) = self.selected.last().and_then(|&i| self.graph.nodes.get(i)) {
+            match node.operation.kind.as_str() {
+                "camera" => return self.camera_properties(ui),
+                "project_point" => {
+                    ui.label(tr("Project Point"));
+                    ui.weak(tr("Connect View-projection and a world point. UV starts at the top left. In frame excludes points behind the near plane and outside the image."));
+                    return;
+                }
+                _ => {}
+            }
+        }
         if let Some(i) = mapping {
             self.mapping_properties(ui, i);
             return;
@@ -757,7 +817,7 @@ impl GraphPanel {
                     gradient::swatch(ui, "Color", &mut values);
                     &["R", "G", "B", "A"]
                 }
-                PortType::Image => return,
+                PortType::Mat4 | PortType::Image => return,
             };
             for (title, v) in channels.iter().zip(&mut values) {
                 ui.horizontal(|ui| {

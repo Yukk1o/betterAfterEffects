@@ -207,7 +207,8 @@ impl RenderComp {
         self.software.hash(h);
         self.layers.len().hash(h);
         let mut scene_used = false;
-        let has_scene = self.camera.is_some() || !self.lights.is_empty();
+        let has_scene =
+            self.camera.is_some() || self.default_camera.is_some() || !self.lights.is_empty();
         let mut any_blur = false;
         for layer in &self.layers {
             layer.hash_composite(h, effects);

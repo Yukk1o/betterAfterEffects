@@ -6469,9 +6469,13 @@ impl Builder<'_, '_> {
         };
         let scene = effect.uses_scene(&params).then(|| {
             let world = layer_world(layer);
-            let projection = comp
-                .view_camera()
-                .plane_homography(&world, DVec2::new(comp.width.into(), comp.height.into()));
+            let view = comp.view_camera();
+            // Resolve the fallback here, where the composition pixel aspect is known.
+            let default_camera = comp
+                .default_camera
+                .or_else(|| comp.camera.is_none().then_some(view));
+            let projection =
+                view.plane_homography(&world, DVec2::new(comp.width.into(), comp.height.into()));
             let light = comp.lights.first().map(|light| {
                 let local = world
                     .inverse()
@@ -6508,7 +6512,7 @@ impl Builder<'_, '_> {
                 v.to_bits().hash(&mut h);
             }
             crate::input::hash_camera(&comp.camera, &mut h);
-            crate::input::hash_camera(&comp.default_camera, &mut h);
+            crate::input::hash_camera(&default_camera, &mut h);
             if let Some(light) = &layer_light {
                 crate::input::hash_light(light, &mut h);
             }
@@ -6516,7 +6520,7 @@ impl Builder<'_, '_> {
                 projection,
                 light,
                 camera: comp.camera,
-                default_camera: comp.default_camera,
+                default_camera,
                 size: [comp.width, comp.height],
                 placement: layer.transform,
                 layer_light,

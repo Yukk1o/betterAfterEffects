@@ -43,6 +43,7 @@ struct Request {
     overrides: Vec<bae_anim::AttrOverride>,
     divisor: u32,
     sampled: bool,
+    camera: bool,
     stopped: u64,
 }
 
@@ -51,6 +52,7 @@ impl Request {
         Arc::ptr_eq(&self.scene, &next.scene)
             && self.stopped == next.stopped
             && (self.sampled || !next.sampled)
+            && (self.camera || !next.camera)
             && self.divisor == next.divisor
             && self.overrides == next.overrides
             && (playing || self.time == next.time)
@@ -59,6 +61,7 @@ impl Request {
 
 pub(super) struct Frame {
     pub full: [u32; 2],
+    pub camera: Option<image_graph::camera::Values>,
     pub seconds: f32,
     pub fps: f32,
     pub linear: bool,
@@ -152,6 +155,10 @@ fn render(
         Err(e) if e.is_warming_up() => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
+    let comp_size = [scene.width, scene.height];
+    let camera = job.camera.then(|| {
+        bae_effects::graph_camera(&scene.view_camera(), scene.camera.is_some(), comp_size)
+    });
     let layer = scene
         .layers
         .iter_mut()
@@ -160,7 +167,6 @@ fn render(
     if !(layer.in_point..layer.out_point).contains(&job.time) {
         return Err("Outside layer duration".into());
     }
-    let comp_size = [scene.width, scene.height];
     let full = if layer.adjustment || bae_render::graph::comp_space_effects(layer) {
         comp_size
     } else {
@@ -183,6 +189,7 @@ fn render(
     };
     let mut frame = Frame {
         full,
+        camera,
         seconds: layer.time.as_seconds() as f32,
         fps: (1. / scene.frame_rate.frame_duration().as_seconds()) as f32,
         linear: scene.working_space.blend_space() == bae_color::BlendSpace::LinearBuffers,
@@ -324,6 +331,7 @@ impl Feed {
         comp: &PrimPath,
         divisor: u32,
         sampled: bool,
+        camera: bool,
     ) -> Result<bool, String> {
         let Some(files) =
             FootageStatus::shared(ui.ctx()).snapshot(cx.stage, cx.resources, ui.ctx())
@@ -358,6 +366,7 @@ impl Feed {
             overrides: s.live_overrides(cx.stage),
             divisor,
             sampled,
+            camera,
             stopped: bae_gpu::stopped_submissions(),
         };
         let playing = s.preview_time(comp).is_some();

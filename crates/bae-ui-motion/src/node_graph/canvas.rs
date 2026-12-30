@@ -839,10 +839,17 @@ impl GraphPanel {
                         (Align2::LEFT_CENTER, 1.0)
                     };
                     let font = paint::body(z);
-                    let half = Rect::from_two_pos(
-                        pos2(pos.x, rect.top()),
-                        pos2(rect.center().x, rect.bottom()),
-                    );
+                    // A lone output can use the whole row. Only reserve half of
+                    // it if an input or inline editor occupies the other side.
+                    let input_rows = card.input_offset..card.input_offset + node.inputs.len();
+                    let label_rect = if output && !input_rows.contains(&row) {
+                        rect
+                    } else {
+                        Rect::from_two_pos(
+                            pos2(pos.x, rect.top()),
+                            pos2(rect.center().x, rect.bottom()),
+                        )
+                    };
                     let mut inset = (13. * z).max(6.5);
                     if z >= 0.8
                         && let Some(ty) = ty
@@ -850,7 +857,7 @@ impl GraphPanel {
                         paint::type_mark(&painter, ty, pos + vec2(sign * 15. * z, 0.), z, tint);
                         inset = 25. * z;
                     }
-                    painter.with_clip_rect(half.intersect(area)).text(
+                    painter.with_clip_rect(label_rect.intersect(area)).text(
                         pos + vec2(sign * inset, 0.0),
                         align,
                         if z < 0.7 && port == "coordinate" {

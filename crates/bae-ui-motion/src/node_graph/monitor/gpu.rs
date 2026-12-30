@@ -263,7 +263,7 @@ impl Gpu {
         }
         let header = header.map(f32::to_le_bytes);
         queue.write_buffer(&self.uniforms, 0, header.as_flattened());
-        if (changed && !graph.controls.is_empty())
+        if (changed && (!graph.controls.is_empty() || graph.plan.camera))
             || self
                 .last
                 .as_ref()
@@ -276,6 +276,15 @@ impl Gpu {
                     .iter()
                     .map(|row| row.map(f32::to_le_bytes)),
             );
+            if graph.plan.camera
+                && let Some((frame, _)) = source
+            {
+                let camera = frame.camera.as_ref().ok_or("Camera unavailable")?;
+                for (i, row) in camera.iter().enumerate() {
+                    self.constants[super::image_graph::camera::SLOT + i - start] =
+                        row.map(f32::to_le_bytes);
+                }
+            }
             if let Some(effect) = source.and_then(|(f, _)| f.effect.as_ref()) {
                 for control in &graph.controls {
                     let value =

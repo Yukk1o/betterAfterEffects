@@ -10,6 +10,7 @@ pub(super) fn port_tint(ty: PortType) -> Color32 {
         PortType::Float => Color32::from_rgb(127, 185, 255),
         PortType::Vec2 => Color32::from_rgb(192, 160, 249),
         PortType::Vec3 => Color32::from_rgb(223, 163, 251),
+        PortType::Mat4 => Color32::from_rgb(237, 181, 127),
         PortType::Color => Color32::from_rgb(108, 214, 176),
         PortType::Image => Color32::from_rgb(121, 206, 228),
     }
@@ -43,6 +44,16 @@ pub(super) fn type_mark(p: &Painter, ty: PortType, center: Pos2, z: f32, tint: C
             p.line_segment([at(-4., 4.), at(4., -4.)], stroke);
             p.line_segment([at(-1., -4.), at(4., -4.)], stroke);
             p.line_segment([at(4., 1.), at(4., -4.)], stroke);
+        }
+        PortType::Mat4 => {
+            for side in [-1., 1.] {
+                let x = side * 4.;
+                p.line_segment([at(x, -4.), at(x, 4.)], stroke);
+                for y in [-4., 4.] {
+                    p.line_segment([at(x, y), at(x * 0.55, y)], stroke);
+                    p.circle_filled(at(x * 0.4, y * 0.4), z.max(0.8), tint);
+                }
+            }
         }
         PortType::Image => symbol(p, "image", center, 11. * z, tint),
     }
@@ -169,6 +180,8 @@ pub(super) fn symbol(p: &Painter, kind: &str, center: Pos2, size: f32, hue: Colo
                 "sample_image" | "sample_image:pixels" => Icon::Eyedropper,
                 "color_output" => Icon::LineMonitor,
                 "image" => Icon::Picture,
+                "camera" => Icon::LineCamera,
+                "project_point" => Icon::EffectPoint,
                 _ => Icon::Flowchart,
             },
             hue,
@@ -259,13 +272,14 @@ pub(super) fn card(
     }
     let mut clip = header.shrink(1.0);
     clip.max.x = toggle.left();
-    p.with_clip_rect(clip).text(
-        pos2(text_x, center.y),
-        Align2::LEFT_CENTER,
-        title,
-        theme::font((13. * z).clamp(9.5, 18.)),
-        color::TEXT_STRONG,
-    );
+    let font = theme::font((13. * z).clamp(9.5, 18.));
+    let mut text = p.layout_no_wrap(title.to_owned(), font.clone(), color::TEXT_STRONG);
+    if kind == "camera" && node.display_name.is_empty() && text.size().x > clip.right() - text_x {
+        text = p.layout_no_wrap(tr("Camera").to_owned(), font, color::TEXT_STRONG);
+    }
+    let corner = pos2(text_x, center.y - text.size().y * 0.5);
+    p.with_clip_rect(clip)
+        .galley(corner, text, color::TEXT_STRONG);
 }
 
 pub(super) fn gradient_detail(p: &Painter, rect: Rect, z: f32, gradient: Gradient, editable: bool) {

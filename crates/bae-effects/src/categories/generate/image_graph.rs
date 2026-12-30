@@ -73,6 +73,10 @@ impl Effect for ImageGraph {
         self.plan(p.value(STATE_PARAM))
             .is_some_and(|c| c.plan.timed)
     }
+    fn uses_scene(&self, p: &EffectParams<'_>) -> bool {
+        self.plan(p.value(STATE_PARAM))
+            .is_some_and(|c| c.plan.camera)
+    }
     fn required_input(&self, p: &EffectParams<'_>, output: IRect, available: IRect) -> IRect {
         // Arbitrary coordinate math can address any part of the preceding effect.
         if !output.is_empty()
@@ -184,6 +188,17 @@ impl TargetEffect for ImageGraph {
                 for control in &compiled.controls {
                     let value = image_graph::uniform_value(control, p.value(control.id));
                     u.f32s(at + (control.slot + 6) * 16, &value);
+                }
+                if plan.camera {
+                    let size = p.scene.map_or_else(|| p.layer_bounds.size(), |s| s.size);
+                    let rows = p
+                        .scene
+                        .and_then(|s| {
+                            let view = s.camera.as_ref().or(s.default_camera.as_ref())?;
+                            Some(crate::graph_camera(view, s.camera.is_some(), size))
+                        })
+                        .unwrap_or_else(|| image_graph::camera::default_values(size));
+                    u.f32s(at + image_graph::camera::SLOT * 16, rows.as_flattened());
                 }
                 u.f32s(at + 80, &p.layer_bounds.size().map(|n| n as f32));
                 u.u32(STORE, p.store() as u32)

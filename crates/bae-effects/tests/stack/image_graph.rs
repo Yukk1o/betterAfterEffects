@@ -5,6 +5,7 @@ use bae_model::effect::{
 };
 use bae_render::{RenderPurpose, Resolution};
 
+mod camera;
 mod controls;
 
 fn text(data: &[u8]) -> &str {

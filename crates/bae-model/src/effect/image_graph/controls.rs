@@ -201,7 +201,9 @@ impl Field {
             Type::Color => ("color", ParamKind::Color, Value::Color(value)),
             Type::Vec2 => ("point", ParamKind::Point, Value::Vec2([x, y])),
             Type::Vec3 => ("point3d", ParamKind::Point3d, Value::Vec3([x, y, z])),
-            Type::Image => return Err("image handles are not effect parameters".into()),
+            Type::Mat4 | Type::Image => {
+                return Err("connection-only ports cannot be effect parameters".into());
+            }
         };
         let (en, zh) = input.names();
         let id = input.id;

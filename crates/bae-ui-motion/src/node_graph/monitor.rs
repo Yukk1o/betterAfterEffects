@@ -42,6 +42,7 @@ pub(super) struct Monitor {
     pub(super) prefs: Preferences,
     source: source::Source,
     prepared: bool,
+    inspect_camera: bool,
     target: Target,
     branch: Stream,
     output: Stream,
@@ -62,7 +63,7 @@ fn compile(
     let bytes = if let Some((i, op)) = edit {
         let mut doc: serde_json::Value =
             serde_json::from_str(&graph.source).map_err(|e| e.to_string())?;
-        doc["format_version"] = json!(5);
+        doc["format_version"] = json!(image_graph::FORMAT_VERSION);
         doc["nodes"][*i]["operation"] = json!(op);
         draft = serde_json::to_vec(&doc).map_err(|e| e.to_string())?;
         &draft[..]
@@ -121,6 +122,12 @@ impl Stream {
             .is_some_and(|c| c.result.as_ref().is_ok_and(|p| p.sampled))
     }
 
+    fn camera(&self) -> bool {
+        self.cache
+            .as_ref()
+            .is_some_and(|c| c.result.as_ref().is_ok_and(|p| p.plan.camera))
+    }
+
     fn render(
         &mut self,
         cx: &PanelContext<'_>,
@@ -154,7 +161,9 @@ impl Stream {
             if let Some(e) = &source.error {
                 return Err(e.clone());
             }
-            let Some(frame) = source.frame().filter(|f| !texture || f.image.is_some()) else {
+            let Some(frame) = source.frame().filter(|f| {
+                (!texture || f.image.is_some()) && (!graph.plan.camera || f.camera.is_some())
+            }) else {
                 return Ok(false);
             };
             Some((frame, divisor))
@@ -349,6 +358,10 @@ impl Monitor {
     ) {
         ui.spacing_mut().item_spacing = vec2(4., 3.);
         ui.spacing_mut().interact_size.y = 21.;
+        // The inspector also needs a live camera before its first wire is drawn.
+        self.inspect_camera = selected
+            .and_then(|i| graph.nodes.get(i))
+            .is_some_and(|node| node.operation.kind == "camera");
         let edit = draft.and_then(|d| d.preview_edit(graph));
         self.header(ui, graph, &edit, selected);
         if self.prefs.folded || ui.available_height() < 146. {

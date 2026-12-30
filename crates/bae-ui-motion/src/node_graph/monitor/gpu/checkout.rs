@@ -341,6 +341,109 @@ fn animated_wgsl_ports_drive_the_pinned_branch_and_output_with_cached_pipelines(
 }
 
 #[test]
+fn selecting_an_unwired_camera_reads_the_view_without_changing_the_output() {
+    let Some(mut p) = Project::new() else { return };
+    let comp = p.comp(320, 160);
+    let layer = p.red(&comp);
+    let effect = p.graph(&layer, image_graph::SOLID);
+    p.cmd(
+        "layer.create",
+        json!({
+            "comp":comp,"kind":"camera","position_3d":[90.,80.,-360.],
+            "camera":{"camera_type":"one_node","zoom":420.}
+        }),
+    );
+    p.open(&comp, &layer, &effect);
+    p.ready();
+    assert!(p.panel.monitor.camera_values().is_none());
+    let original = p.pixels(false);
+    p.panel.edit(p.panel.graph.add_node("camera", [0., 300.]));
+    p.panel.selected = vec![p.panel.graph.nodes.len() - 1];
+    p.ready();
+    let values = p.panel.monitor.camera_values().unwrap();
+    assert_eq!(values[6], [320., 160., 420., 1.]);
+    assert_eq!(values[0][3], 90.);
+    assert!(!p.panel.monitor.output.camera());
+    assert_eq!(p.pixels(false), original);
+}
+
+#[test]
+fn camera_keys_drive_both_monitors_without_rebuilding_the_pipelines() {
+    let Some(mut p) = Project::new() else { return };
+    let comp = p.comp(320, 160);
+    let layer = p.red(&comp);
+    let effect = p.graph(&layer, image_graph::CAMERA_TARGET);
+    let eye = path(
+        &p.cmd(
+            "layer.create",
+            json!({
+                "comp":comp,"kind":"camera","position_3d":[80.,80.,-320.],
+                "camera":{"camera_type":"one_node","zoom":300.}
+            }),
+        )["path"],
+    );
+    for (t, x, zoom) in [(0., 80., 300.), (1., 240., 600.)] {
+        for (attr, value) in [
+            ("transform:position", Value::Vec3([x, 80., -320.])),
+            ("camera:zoom", Value::Float(zoom)),
+        ] {
+            p.cmd(
+                "key.set",
+                json!({"path":eye,"attr":attr,"time":Time::from_seconds(t),
+                "keyframe": Keyframe::linear(value)}),
+            );
+        }
+    }
+    p.open(&comp, &layer, &effect);
+    p.ready();
+    p.panel.monitor.pin("project", "uv", true);
+    p.ready();
+    let shader = |s: &Stream| s.gpu.as_ref().unwrap().current.as_ref().unwrap().0.clone();
+    let m = &p.panel.monitor;
+    let (branch, output) = (shader(&m.branch), shader(&m.output));
+    let info = bae_motion::query::comp_info(&p.stage, &comp).unwrap();
+    // The template adds z = 280 to the comp centre. The camera looks along +Z.
+    for (time, x, zoom) in [
+        (0., 80., 300.),
+        (0.5, 160., 450.),
+        (1., 240., 600.),
+        (0.25, 120., 375.),
+    ] {
+        p.session.lock().set_time(&info, Time::from_seconds(time));
+        p.ready();
+        let m = &p.panel.monitor;
+        let camera = m.camera_values().unwrap();
+        assert_eq!(camera[6], [320., 160., zoom, 1.]);
+        assert_eq!(camera[0][3], x);
+        assert!(Arc::ptr_eq(&branch, &shader(&m.branch)));
+        assert!(Arc::ptr_eq(&output, &shader(&m.output)));
+        let u = 0.5 + (160. - x) * zoom / (600. * 320.);
+        let (_, uv) = p.pixels(true);
+        assert!(
+            uv[0].abs_diff((255. * u).round() as u8) <= 1,
+            "time={time} uv={:?}",
+            &uv[..4]
+        );
+        assert!(matches!(&uv[1..4], [127 | 128, 0, 255]));
+        let ([w, h], rgb) = p.pixels(false);
+        let center = ((h / 2 * w + (w as f32 * u).floor() as u32) * 4) as usize;
+        assert!(
+            rgb[center] > 210,
+            "time={time} marker={:?}",
+            &rgb[center..center + 4]
+        );
+    }
+    p.panel.monitor.pin("camera", "view_projection", true);
+    p.ready();
+    let (_, cells) = p.pixels(true);
+    let (pixels, remainder) = cells.as_chunks::<4>();
+    assert!(remainder.is_empty());
+    assert!(pixels.iter().any(|px| px[0] > px[2]));
+    assert!(pixels.iter().any(|px| px[2] > px[0]));
+    assert!(p.panel.undo.is_empty());
+}
+
+#[test]
 fn adjustment_reads_the_backdrop_of_a_precomp_and_detaches_on_project_change() {
     let Some(mut p) = Project::new() else { return };
     let nested = p.comp(320, 160);
@@ -477,6 +580,7 @@ fn texture_sampling_respects_the_valid_subregion_alpha_and_working_space() {
     image.origin = [1, 1];
     let mut frame = layer::Frame {
         full: [8, 2],
+        camera: None,
         seconds: 0.,
         fps: 24.,
         linear: false,
