@@ -4,6 +4,10 @@
 /// The project: its code, issues and releases. (GitHub leads the addresses that 0.2.6 and older
 /// versions have here, as long as no new repository takes the name in them.)
 pub const REPOSITORY: &str = "https://github.com/FELIXDAD/BetterEffects";
+/// Development and bug reports for the community edition.
+pub const ENHANCED: &str = "https://github.com/Yukk1o/BAE-Enhanced";
+/// Binary releases live on the integration fork, separate from the market.
+pub const ENHANCED_RELEASES: &str = "https://github.com/Yukk1o/betterAfterEffects/releases";
 /// Whether rimlight.studio has the downloads. With `false` nothing in BAE names it as a place
 /// to get BAE from, and nobody asks it for new versions: this is all there is to change.
 const SITE_HAS_DOWNLOADS: bool = false;
@@ -33,14 +37,14 @@ pub const JOIN_QQ_GROUP: &str = "https://qm.qq.com/q/wgpptdayJM";
 /// The downloads at GitHub, of `version` (what is new in it is there, too) or the newest one.
 pub fn github_downloads(version: Option<&str>) -> String {
     match version {
-        Some(version) => format!("{REPOSITORY}/releases/tag/v{version}"),
-        None => format!("{REPOSITORY}/releases/latest"),
+        Some(version) => format!("{ENHANCED_RELEASES}/tag/enhanced-v{version}"),
+        None => ENHANCED_RELEASES.to_owned(),
     }
 }
 
 /// A new issue with `text` in it, for the user to go on with. Nothing is sent before they do.
 pub fn new_issue(text: &str) -> String {
-    let mut url = format!("{REPOSITORY}/issues/new?body=");
+    let mut url = format!("{ENHANCED}/issues/new?body=");
     for byte in text.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
@@ -75,6 +79,15 @@ mod tests {
             assert!(page.contains(link), "README.md has no {link}");
         }
         assert!(LICENSE.starts_with(REPOSITORY));
+    }
+
+    #[test]
+    fn enhanced_links_are_separate_from_the_upstream_project() {
+        assert_ne!(ENHANCED, REPOSITORY);
+        assert_eq!(github_downloads(None), ENHANCED_RELEASES);
+        assert!(!ENHANCED_RELEASES.starts_with(REPOSITORY));
+        assert!(github_downloads(Some("0.2.11")).ends_with("/tag/enhanced-v0.2.11"));
+        assert!(new_issue("example").starts_with(ENHANCED));
     }
 
     #[test]

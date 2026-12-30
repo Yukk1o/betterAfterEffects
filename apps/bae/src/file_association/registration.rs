@@ -13,26 +13,9 @@ pub trait Registry {
     fn get(&self, key: &str, name: &str) -> Option<String>;
     /// Creates the key if it is not there.
     fn set(&self, key: &str, name: &str, value: &str) -> std::io::Result<()>;
-    /// Removes a value.
-    fn remove(&self, key: &str, name: &str) -> std::io::Result<()>;
 }
 
-/// Explorer can offer a chooser instead of opening the project when the
-/// same BAE appears under two ProgIDs. Keep using its existing verb in
-/// that case. A working file handler or a different app keeps its default.
-fn project_handler(default: &str, folder_listed: bool, file_missing: bool) -> &'static str {
-    if default.eq_ignore_ascii_case(PROJECT_PROG_ID)
-        || (folder_listed
-            && (default.is_empty()
-                || (file_missing && default.eq_ignore_ascii_case(PROJECT_FILE_PROG_ID))))
-    {
-        PROJECT_PROG_ID
-    } else {
-        PROJECT_FILE_PROG_ID
-    }
-}
-
-/// The program of a registered `command` (`"C:\BAE\bae.exe" "%1"`).
+/// The program of a registered `command` (`"C:\BAE\bae-enhanced.exe" "%1"`).
 fn program(command: &str) -> Option<&Path> {
     let command = command.trim();
     let program = match command.strip_prefix('"') {
@@ -54,7 +37,7 @@ fn opens_with_nothing(command: Option<&str>) -> bool {
 }
 
 /// The executable's name in every package.
-const EXE: &str = "bae.exe";
+const EXE: &str = "bae-enhanced.exe";
 
 fn named_bae(program: &Path) -> bool {
     program
@@ -112,7 +95,7 @@ fn link_time(exe: &Path) -> Option<u32> {
     (dos.starts_with(b"MZ") && header.starts_with(b"PE\0\0") && time != 0).then_some(time)
 }
 
-const CAPABILITIES: &str = r"Software\BAE\Capabilities";
+const CAPABILITIES: &str = r"Software\BAE-Enhanced\Capabilities";
 
 /// Registers BAE at `exe` for the current user. Whether anything was written
 /// (the shell has to read the file types again).
@@ -178,7 +161,7 @@ fn register_ae_projects(
     let name = crate::i18n::tr(bae_platform::DISPLAY_NAME);
     if !writes(registry, &open, exe, command, || {
         registry
-            .get(r"Software\RegisteredApplications", "BAE")
+            .get(r"Software\RegisteredApplications", "BAE-Enhanced")
             .is_some()
             && registry.get(CAPABILITIES, "ApplicationName").as_deref() == Some(name)
     }) {
@@ -200,7 +183,11 @@ fn register_ae_projects(
         ".aep",
         AE_PROG_ID,
     )?;
-    registry.set(r"Software\RegisteredApplications", "BAE", CAPABILITIES)?;
+    registry.set(
+        r"Software\RegisteredApplications",
+        "BAE-Enhanced",
+        CAPABILITIES,
+    )?;
     Ok(true)
 }
 
@@ -212,8 +199,7 @@ fn set_icon(registry: &impl Registry, class: &str, exe: &Path) -> std::io::Resul
     )
 }
 
-/// `.bae` and `.baez` files open in this BAE (`command`), unless they open
-/// in a newer one or in another app. Whether anything was written.
+/// Offer Enhanced alongside the original app, without assigning an extension default.
 fn register_project_files(
     registry: &impl Registry,
     exe: &Path,
@@ -222,7 +208,6 @@ fn register_project_files(
     let class = format!(r"Software\Classes\{PROJECT_FILE_PROG_ID}");
     let open = format!(r"{class}\shell\open\command");
     let mut wrote = false;
-    let file_missing = opens_with_nothing(registry.get(&open, "").as_deref());
     if writes(registry, &open, exe, command, || true) {
         registry.set(&class, "", crate::i18n::tr("BAE Project"))?;
         set_icon(registry, &class, exe)?;
@@ -241,22 +226,7 @@ fn register_project_files(
         if default.to_ascii_lowercase().ends_with("_auto_file") {
             choices.push(default.clone());
         }
-        let handler = project_handler(
-            &default,
-            registry.get(&listed, PROJECT_PROG_ID).is_some(),
-            file_missing,
-        );
-        if default.is_empty()
-            || (default.eq_ignore_ascii_case(PROJECT_FILE_PROG_ID) && handler == PROJECT_PROG_ID)
-        {
-            registry.set(&class, "", handler)?;
-            wrote = true;
-        }
-        if handler == PROJECT_PROG_ID && registry.get(&listed, PROJECT_FILE_PROG_ID).is_some() {
-            // Remove only our duplicate listing, never the user's choice.
-            registry.remove(&listed, PROJECT_FILE_PROG_ID)?;
-            wrote = true;
-        }
+        let handler = PROJECT_FILE_PROG_ID;
         if registry.get(&listed, handler).is_none() {
             registry.set(&listed, handler, "")?;
             wrote = true;
@@ -298,18 +268,14 @@ mod tests {
                 .insert((key.into(), name.into()), value.into());
             Ok(())
         }
-        fn remove(&self, key: &str, name: &str) -> std::io::Result<()> {
-            self.0.borrow_mut().remove(&(key.into(), name.into()));
-            Ok(())
-        }
     }
 
     /// The keys with a command, all under `Software\Classes`.
-    const FILES: &str = r"BAE.ProjectFile\shell\open\command";
-    const FOLDERS: &str = r"BAE.Project\shell\baeopen\command";
-    const AE: &str = r"BAE.AEProject\shell\open\command";
+    const FILES: &str = r"BAEEnhanced.ProjectFile\shell\open\command";
+    const FOLDERS: &str = r"BAEEnhanced.Project\shell\baeopen\command";
+    const AE: &str = r"BAEEnhanced.AEProject\shell\open\command";
     const PICKED: [&str; 3] = [
-        r"Applications\bae.exe\shell\open\command",
+        r"Applications\bae-enhanced.exe\shell\open\command",
         r"bae_auto_file\shell\open\command",
         r"baez_auto_file\shell\open\command",
     ];
@@ -357,13 +323,16 @@ mod tests {
     #[test]
     fn the_first_start_registers_and_the_next_writes_nothing() {
         let tmp = tempfile::tempdir().unwrap();
-        let me = exe(tmp.path(), "BAE 测试", "bae.exe", 100);
+        let me = exe(tmp.path(), "BAE 测试", "bae-enhanced.exe", 100);
         let registry = Fake::default();
         assert!(register(&registry, &me).unwrap());
         for key in [FILES, FOLDERS, AE] {
             assert_eq!(registry.command(key), Some(command(&me)), "{key}");
         }
-        assert_eq!(opens(&registry), Some(command(&me)));
+        assert_eq!(opens(&registry), None);
+        for ext in [".bae", ".baez", ".aep"] {
+            assert_eq!(registry.get(&format!(r"Software\Classes\{ext}"), ""), None);
+        }
         for key in PICKED {
             assert_eq!(registry.command(key), None, "{key}");
         }
@@ -373,7 +342,7 @@ mod tests {
     #[test]
     fn the_same_install_refreshes_its_display_name_once() {
         let tmp = tempfile::tempdir().unwrap();
-        let me = exe(tmp.path(), "BAE", "bae.exe", 100);
+        let me = exe(tmp.path(), "BAE", "bae-enhanced.exe", 100);
         let registry = Fake::default();
         assert!(register(&registry, &me).unwrap());
         registry
@@ -394,8 +363,8 @@ mod tests {
     #[test]
     fn a_newer_bae_takes_over_from_an_older_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let new = exe(tmp.path(), "new", "bae.exe", 200);
-        let old = exe(tmp.path(), "old", "BAE.exe", 100);
+        let new = exe(tmp.path(), "new", "bae-enhanced.exe", 200);
+        let old = exe(tmp.path(), "old", "BAE-Enhanced.exe", 100);
         let registry = Fake::default();
         assert!(register(&registry, &old).unwrap());
         for key in PICKED {
@@ -406,11 +375,11 @@ mod tests {
             assert_eq!(registry.command(key), Some(command(&new)), "{key}");
         }
         assert_eq!(
-            registry.get(r"Software\Classes\BAE.ProjectFile\DefaultIcon", ""),
+            registry.get(r"Software\Classes\BAEEnhanced.ProjectFile\DefaultIcon", ""),
             Some(format!("\"{}\",0", new.display()))
         );
         assert!(!register(&registry, &old).unwrap());
-        assert_eq!(opens(&registry), Some(command(&new)));
+        assert_eq!(opens(&registry), None);
     }
 
     /// Copies that got registered under another name are replaced whatever
@@ -419,7 +388,7 @@ mod tests {
     #[test]
     fn test_copies_do_not_stay_registered() {
         let tmp = tempfile::tempdir().unwrap();
-        let me = exe(tmp.path(), "new", "bae.exe", 200);
+        let me = exe(tmp.path(), "new", "bae-enhanced.exe", 200);
         let copy = exe(tmp.path(), "Temp", "native-pre.exe", 300);
         let registry = Fake::default();
         assert!(register(&registry, &copy).unwrap());
@@ -428,7 +397,7 @@ mod tests {
             assert_eq!(registry.command(key), Some(command(&me)), "{key}");
         }
         assert!(registers(&me, false, false));
-        assert!(registers(Path::new("BAE.EXE"), false, false));
+        assert!(registers(Path::new("BAE-ENHANCED.EXE"), false, false));
         assert!(!registers(&copy, false, false));
         assert!(!registers(&me, true, false));
         assert!(!registers(&me, false, true));
@@ -439,7 +408,7 @@ mod tests {
     #[test]
     fn other_apps_stay() {
         let tmp = tempfile::tempdir().unwrap();
-        let me = exe(tmp.path(), "new", "bae.exe", 200);
+        let me = exe(tmp.path(), "new", "bae-enhanced.exe", 200);
         let app = exe(tmp.path(), "other", "archiver.exe", 100);
         let gone = tmp.path().join("gone").join("viewer.exe");
         let registry = Fake::default();
@@ -478,8 +447,8 @@ mod tests {
             let file = std::fs::File::options().write(true).open(path).unwrap();
             file.set_modified(time).unwrap();
         };
-        let old = exe(tmp.path(), "old", "bae.exe", 100);
-        let new = exe(tmp.path(), "new", "bae.exe", 200);
+        let old = exe(tmp.path(), "old", "bae-enhanced.exe", 100);
+        let new = exe(tmp.path(), "new", "bae-enhanced.exe", 200);
         assert_eq!(link_time(&old), Some(100));
         // Copied after the new one was made.
         file_time(&old, 9_000);
@@ -487,7 +456,7 @@ mod tests {
         assert!(older(&old, &new));
         assert!(!older(&new, &old));
         assert!(!older(&new, &new));
-        let unknown = exe(tmp.path(), "unknown", "bae.exe", 0);
+        let unknown = exe(tmp.path(), "unknown", "bae-enhanced.exe", 0);
         assert_eq!(link_time(&unknown), None);
         file_time(&unknown, 7_000);
         assert!(older(&unknown, &new));
@@ -499,15 +468,57 @@ mod tests {
     }
 
     #[test]
-    fn one_open_with_entry_for_an_upgraded_project() {
-        let folder = PROJECT_PROG_ID;
-        let file = PROJECT_FILE_PROG_ID;
-        assert_eq!(project_handler("", false, true), file);
-        assert_eq!(project_handler(folder, true, false), folder);
-        assert_eq!(project_handler("", true, true), folder);
-        assert_eq!(project_handler(file, true, true), folder);
-        assert_eq!(project_handler(file, true, false), file);
-        assert_eq!(project_handler("Other", true, true), file);
+    fn enhanced_leaves_stock_defaults_commands_and_open_with_entries_intact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stock = exe(tmp.path(), "stock", "bae.exe", 100);
+        let enhanced = exe(tmp.path(), "community", EXE, 200);
+        assert!(!registers(&stock, false, false));
+        let registry = Fake::default();
+        let registered = r"Software\RegisteredApplications";
+        registry
+            .set(registered, "BAE", r"Software\BAE\Capabilities")
+            .unwrap();
+        for ext in [".bae", ".baez", ".aep"] {
+            let key = format!(r"Software\Classes\{ext}");
+            let prog = if ext == ".aep" {
+                "BAE.AEProject"
+            } else {
+                "BAE.ProjectFile"
+            };
+            registry.set(&key, "", prog).unwrap();
+            registry
+                .set(&format!(r"{key}\OpenWithProgids"), prog, "")
+                .unwrap();
+            registry.set_command(&format!(r"{prog}\shell\open\command"), &stock);
+        }
+        for class in [
+            r"Applications\bae.exe",
+            "bae_auto_file",
+            "baez_auto_file",
+            "BAE.Project",
+        ] {
+            registry.set_command(&format!(r"{class}\shell\open\command"), &stock);
+        }
+        let original = registry.0.borrow().clone();
+        assert!(register(&registry, &enhanced).unwrap());
+        assert!(!register(&registry, &enhanced).unwrap());
+        assert_eq!(opens(&registry), Some(command(&stock)));
+        for ((key, name), value) in original {
+            assert_eq!(registry.get(&key, &name), Some(value), "{key} {name}");
+        }
+        assert_eq!(
+            registry.get(registered, "BAE-Enhanced").as_deref(),
+            Some(CAPABILITIES)
+        );
+        for ext in [".bae", ".baez", ".aep"] {
+            let ours = if ext == ".aep" {
+                AE_PROG_ID
+            } else {
+                PROJECT_FILE_PROG_ID
+            };
+            let open_with = format!(r"Software\Classes\{ext}\OpenWithProgids");
+            assert!(registry.get(&open_with, ours).is_some());
+        }
     }
 
     /// Project files registered for a program that was deleted (a test build)
@@ -516,7 +527,7 @@ mod tests {
     #[test]
     fn only_a_program_that_is_gone_is_replaced() {
         let tmp = tempfile::tempdir().unwrap();
-        let exe = tmp.path().join("BAE 测试").join("bae.exe");
+        let exe = tmp.path().join("BAE 测试").join("bae-enhanced.exe");
         let command = format!("\"{}\" \"%1\"", exe.display());
         let unquoted = format!("{} \"%1\"", exe.display());
         assert!(opens_with_nothing(None));

@@ -71,7 +71,9 @@ fn append_version(resources: &mut Vec<u8>, major: u16, minor: u16, patch: u16) {
             let table = format!("{LANGUAGE:04x}{CODE_PAGE:04x}");
             version_block(out, &table, 0, 1, |out| {
                 for (name, value) in [
-                    ("FileDescription", "BAE增强版"),
+                    ("FileDescription", "BAE增强版（社区版，非官方）"),
+                    ("InternalName", "bae-enhanced"),
+                    ("OriginalFilename", "bae-enhanced.exe"),
                     ("FileVersion", version.as_str()),
                     ("LegalCopyright", "Copyright 2026 FELIXDAD"),
                     ("ProductName", "BAE增强版"),

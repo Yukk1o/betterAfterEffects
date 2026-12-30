@@ -2,15 +2,15 @@
 //!
 //! | Purpose | macOS | Windows | Linux |
 //! |---|---|---|---|
-//! | config (settings) | `~/Library/Application Support/BAE` | `%APPDATA%\BAE` | `$XDG_CONFIG_HOME/bae` |
-//! | data | `~/Library/Application Support/BAE` | `%LOCALAPPDATA%\BAE` | `$XDG_DATA_HOME/bae` |
-//! | state (window layout, recent files) | `…/Application Support/BAE/State` | `%LOCALAPPDATA%\BAE\State` | `$XDG_STATE_HOME/bae` |
-//! | cache | `~/Library/Caches/BAE` | `%LOCALAPPDATA%\BAE\Cache` | `$XDG_CACHE_HOME/bae` |
-//! | logs | `~/Library/Logs/BAE` | `%LOCALAPPDATA%\BAE\Logs` | `$XDG_STATE_HOME/bae/logs` |
+//! | config (settings) | `~/Library/Application Support/BAE-Enhanced` | `%APPDATA%\BAE-Enhanced` | `$XDG_CONFIG_HOME/bae-enhanced` |
+//! | data | `~/Library/Application Support/BAE-Enhanced` | `%LOCALAPPDATA%\BAE-Enhanced` | `$XDG_DATA_HOME/bae-enhanced` |
+//! | state (window layout, recent files) | `…/Application Support/BAE-Enhanced/State` | `%LOCALAPPDATA%\BAE-Enhanced\State` | `$XDG_STATE_HOME/bae-enhanced` |
+//! | cache | `~/Library/Caches/BAE-Enhanced` | `%LOCALAPPDATA%\BAE-Enhanced\Cache` | `$XDG_CACHE_HOME/bae-enhanced` |
+//! | logs | `~/Library/Logs/BAE-Enhanced` | `%LOCALAPPDATA%\BAE-Enhanced\Logs` | `$XDG_STATE_HOME/bae-enhanced/logs` |
 //! | crash reports | `<logs>/Crashes` | `<logs>\Crashes` | `<logs>/crashes` |
-//! | user plugins | `<data>/Plug-ins` | `%LOCALAPPDATA%\BAE\Plug-ins` | `<data>/plugins` |
-//! | system plugins | `/Library/Application Support/BAE/Plug-ins` | `%CommonProgramFiles%\BAE\Plug-ins` | `/usr/lib/bae/plugins` |
-//! | bundled plugins | `BAE.app/Contents/PlugIns` | `<exe dir>\Plug-ins` | `<exe dir>/plugins` |
+//! | user plugins | `<data>/Plug-ins` | `%LOCALAPPDATA%\BAE-Enhanced\Plug-ins` | `<data>/plugins` |
+//! | system plugins | `/Library/Application Support/BAE-Enhanced/Plug-ins` | `%CommonProgramFiles%\BAE-Enhanced\Plug-ins` | `/usr/lib/bae-enhanced/plugins` |
+//! | bundled plugins | `BAE-Enhanced.app/Contents/PlugIns` | `<exe dir>\Plug-ins` | `<exe dir>/plugins` |
 //!
 //! Setting `BAE_HOME=<dir>` puts everything under `<dir>` (portable installs, tests,
 //! CI). Project-local plugins (`<project>/plugins`) are resolved by the plugin host.
@@ -149,7 +149,7 @@ impl AppDirs {
 
     #[cfg(target_os = "macos")]
     fn from_base(base: &directories::BaseDirs) -> Self {
-        let support = base.data_dir().join(crate::APP_NAME); // ~/Library/Application Support/BAE
+        let support = base.data_dir().join(crate::APP_NAME); // ~/Library/Application Support/BAE-Enhanced
         let logs = base.home_dir().join("Library/Logs").join(crate::APP_NAME);
         Self {
             config: support.clone(),
@@ -159,16 +159,30 @@ impl AppDirs {
             crash_reports: logs.join("Crashes"),
             logs,
             user_plugins: support.join("Plug-ins"),
-            system_plugins: Some(PathBuf::from("/Library/Application Support/BAE/Plug-ins")),
+            system_plugins: Some(PathBuf::from(
+                "/Library/Application Support/BAE-Enhanced/Plug-ins",
+            )),
             bundled_plugins: bundled_plugins_dir(),
             portable: false,
         }
     }
 
+    #[cfg(any(windows, test))]
+    fn launcher_profile(local: &Path, roaming: &Path) -> Option<Self> {
+        let profile = local.join("0.2.11");
+        (!roaming.exists() && !local.join("State").exists() && profile.join("config").is_dir())
+            .then(|| Self::under_root(profile))
+    }
+
     #[cfg(windows)]
     fn from_base(base: &directories::BaseDirs) -> Self {
-        let roaming = base.config_dir().join(crate::APP_NAME); // %APPDATA%\BAE
-        let local = base.data_local_dir().join(crate::APP_NAME); // %LOCALAPPDATA%\BAE
+        let roaming = base.config_dir().join(crate::APP_NAME); // %APPDATA%\BAE-Enhanced
+        let local = base.data_local_dir().join(crate::APP_NAME); // %LOCALAPPDATA%\BAE-Enhanced
+        // The first community ZIP used a portable profile in its launchers.
+        // Reuse it only on machines without a native Enhanced profile.
+        if let Some(profile) = Self::launcher_profile(&local, &roaming) {
+            return profile;
+        }
         let logs = local.join("Logs");
         let system_plugins = std::env::var_os("CommonProgramFiles")
             .filter(|v| !v.is_empty())
@@ -189,7 +203,7 @@ impl AppDirs {
 
     #[cfg(not(any(target_os = "macos", windows)))]
     fn from_base(base: &directories::BaseDirs) -> Self {
-        let name = crate::BINARY_NAME;
+        let name = "bae-enhanced";
         let data = base.data_dir().join(name);
         let state = base
             .state_dir()
@@ -204,7 +218,7 @@ impl AppDirs {
             logs,
             state,
             user_plugins: data.join("plugins"),
-            system_plugins: Some(PathBuf::from("/usr/lib/bae/plugins")),
+            system_plugins: Some(PathBuf::from("/usr/lib/bae-enhanced/plugins")),
             bundled_plugins: bundled_plugins_dir(),
             portable: false,
         }
@@ -306,7 +320,7 @@ impl AppDirs {
     }
 }
 
-/// `BAE.app/Contents/PlugIns` when running from a macOS bundle, otherwise a
+/// `BAE-Enhanced.app/Contents/PlugIns` when running from a macOS bundle, otherwise a
 /// `Plug-ins` (`plugins` on Linux) directory next to the executable.
 fn bundled_plugins_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -448,7 +462,7 @@ mod tests {
             folders(&dirs, OwnFolder::Scripts),
             ["/app/Scripts", "/root/data/Scripts", "/all/BAE/Scripts"]
         );
-        dirs.bundled_plugins = Some(Path::new("/BAE.app/Contents/PlugIns").to_owned());
+        dirs.bundled_plugins = Some(Path::new("/BAE-Enhanced.app/Contents/PlugIns").to_owned());
         assert_eq!(folders(&dirs, OwnFolder::Scripts).len(), 2);
         assert_eq!(folders(&dirs, OwnFolder::PlugIns)[0], "/root/plugins");
     }
@@ -483,13 +497,53 @@ mod tests {
     }
 
     #[test]
+    fn enhanced_profile_keeps_the_first_launcher_and_ignores_stock_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let local = root.path().join("Local").join(crate::APP_NAME);
+        let roaming = root.path().join("Roaming").join(crate::APP_NAME);
+        std::fs::create_dir_all(root.path().join("Local/BAE/0.2.11/config")).unwrap();
+        assert!(AppDirs::launcher_profile(&local, &roaming).is_none());
+        let old = local.join("0.2.11");
+        std::fs::create_dir_all(old.join("config")).unwrap();
+        assert_eq!(
+            AppDirs::launcher_profile(&local, &roaming),
+            Some(AppDirs::under_root(&old))
+        );
+        std::fs::create_dir_all(roaming.as_path()).unwrap();
+        assert!(AppDirs::launcher_profile(&local, &roaming).is_none());
+    }
+
+    #[test]
+    fn enhanced_platform_paths_are_distinct_from_stock() {
+        let base = directories::BaseDirs::new().unwrap();
+        let dirs = AppDirs::from_base(&base);
+        for path in [
+            &dirs.config,
+            &dirs.data,
+            &dirs.cache,
+            &dirs.state,
+            &dirs.logs,
+            &dirs.user_plugins,
+        ] {
+            assert!(
+                path.components()
+                    .any(|part| part.as_os_str().eq_ignore_ascii_case("BAE-Enhanced")),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
     fn platform_dirs_resolve_without_env() {
         // Only meaningful when BAE_HOME is unset in the test environment.
         if std::env::var_os(HOME_ENV).is_some() {
             return;
         }
         let dirs = AppDirs::resolve().unwrap();
-        assert!(!dirs.portable);
+        if dirs.portable {
+            assert!(dirs.config.ends_with("BAE-Enhanced/0.2.11/config"));
+            return;
+        }
         assert!(dirs.logs.is_absolute());
         assert!(dirs.system_plugins.is_some());
         let scopes: Vec<_> = dirs.plugin_dirs().iter().map(|d| d.scope).collect();
@@ -498,15 +552,18 @@ mod tests {
 
     #[test]
     fn bundle_layout_on_macos() {
-        let dir = bundled_plugins_for(Path::new("/Applications/BAE.app/Contents/MacOS"));
+        let dir = bundled_plugins_for(Path::new("/Applications/BAE-Enhanced.app/Contents/MacOS"));
         if cfg!(target_os = "macos") {
-            assert_eq!(dir, Path::new("/Applications/BAE.app/Contents/PlugIns"));
+            assert_eq!(
+                dir,
+                Path::new("/Applications/BAE-Enhanced.app/Contents/PlugIns")
+            );
         }
         let app = AppDirs {
-            bundled_plugins: Some("/Applications/BAE.app/Contents/PlugIns".into()),
+            bundled_plugins: Some("/Applications/BAE-Enhanced.app/Contents/PlugIns".into()),
             ..AppDirs::under_root("/tmp/x")
         };
-        let resources = "/Applications/BAE.app/Contents/Resources/market";
+        let resources = "/Applications/BAE-Enhanced.app/Contents/Resources/market";
         assert_eq!(app.shipped("market"), Some(PathBuf::from(resources)));
         let folder = AppDirs {
             bundled_plugins: Some("/apps/BAE/Plug-ins".into()),

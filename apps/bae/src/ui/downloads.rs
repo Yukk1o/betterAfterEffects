@@ -26,7 +26,7 @@ pub const BUTTONS: [&str; 2] = ["updates.github", "updates.site"];
 
 /// The places there are; `version` is the one GitHub's page is of, the newest without one.
 pub fn places(version: Option<&str>) -> Vec<Place> {
-    of(version, links::DOWNLOADS)
+    of(version, None)
 }
 
 fn of(version: Option<&str>, site: Option<&str>) -> Vec<Place> {
@@ -81,6 +81,10 @@ mod tests {
         assert_eq!(names(None), ["GitHub Downloads"]);
         let both = ["GitHub Downloads", "rimlight.studio Downloads"];
         assert_eq!(names(Some("https://rimlight.studio/")), both);
-        assert_eq!(unused_buttons().is_empty(), links::DOWNLOADS.is_some());
+        assert_eq!(unused_buttons(), [BUTTONS[1]]);
+        assert_eq!(
+            page_of(BUTTONS[0]).as_deref(),
+            Some(links::ENHANCED_RELEASES)
+        );
     }
 }

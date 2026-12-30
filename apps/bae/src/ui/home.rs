@@ -174,6 +174,13 @@ fn contents(ui: &egui::Ui, r: Rect, recent: &[Row], now: u64, ae: Option<&str>) 
         FontId::proportional(28.0),
         TEXT,
     );
+    p.text(
+        pos2(mid, r.top() + 181.0),
+        Align2::CENTER_CENTER,
+        tr(bae_platform::COMMUNITY_LABEL),
+        FontId::proportional(12.0),
+        TEXT_DIM,
+    );
     let mut top = r.top() + 203.0;
     if let Some(ae) = ae {
         let line = Rect::from_min_max(pos2(left, top - 12.0), pos2(right, top + 24.0));

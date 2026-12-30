@@ -12,8 +12,6 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
 
 use crate::i18n::tr;
 
-const ENHANCED_REPOSITORY: &str = "https://github.com/Yukk1o/BAE-Enhanced";
-
 /// Who makes BAE, by the names they go by in public, in the Chinese program and in others:
 /// these two and no other. Then what their site calls itself.
 const MAKER: [&str; 2] = ["爱学习的LLLL", "FELIXDAD"];
@@ -45,7 +43,7 @@ const PAGES: &[Link] = &[
 ];
 #[rustfmt::skip]
 const PROJECT: &[Link] = &[
-    ("Enhanced Repository", "", ENHANCED_REPOSITORY, Drawn(Icon::Flowchart)),
+    ("Enhanced Repository", "", links::ENHANCED, Drawn(Icon::Flowchart)),
     ("Upstream Repository", "", links::REPOSITORY, Drawn(Icon::Flowchart)),
     ("Video Introduction (in Chinese)", "", links::VIDEO, Drawn(Icon::PlayCircle)),
 ];
@@ -385,8 +383,11 @@ impl About {
     /// Its name, what it is, the badges, and what is about this version.
     fn head(&mut self, ui: &mut Ui, pressed: &mut Option<&'static str>) {
         ui.horizontal(|ui| {
-            let name = egui::RichText::new(bae_platform::APP_NAME).font(bold(ui, 26.0));
+            let name = egui::RichText::new(tr(bae_platform::DISPLAY_NAME)).font(bold(ui, 23.0));
             ui.label(name.color(color::TEXT_STRONG));
+            ui.label(egui::RichText::new(tr(bae_platform::COMMUNITY_LABEL)).color(color::TEXT));
+        });
+        ui.horizontal(|ui| {
             let full = egui::RichText::new(FULL_NAME).size(16.0);
             ui.label(full.color(color::TEXT));
         });
@@ -419,7 +420,7 @@ impl About {
         });
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            if dialog::button(ui, tr("Check for Updates..."), 0.0).clicked() {
+            if dialog::button(ui, tr("Enhanced Releases..."), 0.0).clicked() {
                 *pressed = Some(crate::updates::CHECK_NOW);
             }
             if dialog::button(ui, tr("What's New"), 0.0).clicked() {
@@ -617,7 +618,7 @@ mod tests {
             );
         }
         for (label, request) in [
-            ("Check for Updates...", crate::updates::CHECK_NOW),
+            ("Enhanced Releases...", crate::updates::CHECK_NOW),
             ("Report a Problem...", REPORT),
             ("Open Log Folder", LOGS),
         ] {

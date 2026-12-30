@@ -1,9 +1,6 @@
-//! New versions of BAE: when it looks for one, the box at the lower right that says so, and
-//! what the user answers. How it is downloaded and put in place is in `bae-update`.
-//!
-//! The box takes no focus and nothing waits for it. It does not come up while something
-//! plays or the pointer drags, and with Preferences ▸ Updates ▸ Check automatically off BAE
-//! asks nobody anything until Help ▸ Check for Updates… is chosen.
+//! Enhanced opens the community releases page on request. With no application
+//! feed it also skips startup recovery and all installation paths. The plug-in
+//! market still checks its own catalog according to its own preference.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -15,7 +12,7 @@ use bae_ui::theme::{self, color};
 use bae_ui::{Invocation, dialog, tr, widgets};
 use bae_update::{Place, Problem, Product, Start, Status, Then, Updater, Version};
 
-/// Help ▸ Check for Updates….
+/// Help ▸ Enhanced Releases….
 pub const CHECK: &str = "app.check_updates";
 /// Preferences ▸ Updates ▸ Check Now.
 pub const CHECK_NOW: &str = "updates.check_now";
@@ -85,7 +82,12 @@ impl Updates {
     ) -> Result<Self, GoesBack> {
         let exe = std::env::current_exe().unwrap_or_default();
         let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
-        let start = bae_update::at_start(&product, &exe, &arguments);
+        // A portable directory can contain a pending update from a different build.
+        let start = if product.releases.is_empty() {
+            Start::Nothing
+        } else {
+            bae_update::at_start(&product, &exe, &arguments)
+        };
         let place = Place::of(&product, &exe);
         let updater = Updater::new(product, exe, dirs, changed);
         let mut news = None;
@@ -160,9 +162,12 @@ impl Updates {
         if self.by_itself() {
             self.asked = false;
             self.updater.look(false, self.downloads_first());
-            if let Some(plug_ins) = &self.plug_ins {
-                plug_ins.keep_up();
-            }
+        }
+        // The market has its own update setting and signature verification.
+        if self.prefs.current().bool(PLUG_INS)
+            && let Some(plug_ins) = &self.plug_ins
+        {
+            plug_ins.keep_up();
         }
         self.next_look = Some(now + BETWEEN_LOOKS);
         self.next_look
@@ -170,6 +175,10 @@ impl Updates {
 
     /// The user wants to know.
     pub fn check(&mut self) {
+        if self.updater.product.releases.is_empty() {
+            bae_platform::open(std::path::Path::new(bae_platform::links::ENHANCED_RELEASES));
+            return;
+        }
         self.asked = true;
         self.closed = None;
         self.news = None;
@@ -192,7 +201,7 @@ impl Updates {
         self.updater.hold(hold);
         if let Some(plug_ins) = &self.plug_ins {
             let prefs = self.prefs.current();
-            plug_ins.set(hold, prefs.bool(AUTOMATICALLY) && prefs.bool(PLUG_INS));
+            plug_ins.set(hold, prefs.bool(PLUG_INS));
         }
     }
 
@@ -227,6 +236,9 @@ impl Updates {
     /// The new version takes the place of this one when BAE has ended, `project` open again
     /// where it was restarted for it.
     pub fn finish(&self, restart: bool, project: Option<PathBuf>) -> Result<(), Problem> {
+        if self.updater.product.releases.is_empty() {
+            return Err(Problem::NotAPackage);
+        }
         let then = match restart {
             true => Then::Start(project.into_iter().map(OsString::from).collect()),
             false => Then::Nothing,
@@ -236,7 +248,8 @@ impl Updates {
 
     /// Whether a version waits to be put in place.
     pub fn waits(&self) -> bool {
-        matches!(self.updater.status(), Status::Ready(_))
+        !self.updater.product.releases.is_empty()
+            && matches!(self.updater.status(), Status::Ready(_))
     }
 
     /// The title and the text of the box. `busy`: why BAE cannot be restarted now.
@@ -539,7 +552,7 @@ fn progress(ui: &mut egui::Ui, part: f32, name: &str) {
 
 pub const ZH: &[(&str, &str)] = &[
     ("{time}, from {place}", "{time}，来自 {place}"),
-    ("Check for Updates...", "检查更新..."),
+    ("Enhanced Releases...", "增强版发布页..."),
     ("Checking for updates…", "正在检查更新…"),
     ("BAE is up to date", "BAE 已经是最新版"),
     (
@@ -596,6 +609,29 @@ mod tests {
     use super::*;
 
     const NEW: Version = Version(0, 2, 7);
+
+    #[test]
+    fn enhanced_never_installs_an_official_update() {
+        let folder = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::under_root(folder.path());
+        dirs.create_all().unwrap();
+        let product = crate::this_product();
+        assert!(product.releases.is_empty() && product.keys.is_empty());
+        let Ok(mut updates) = Updates::start(product, &dirs, Arc::default(), || {}) else {
+            panic!("the community build must skip startup recovery");
+        };
+        let now = Instant::now();
+        updates.window_shown(now);
+        assert!(!updates.by_itself());
+        let _ = updates.tick(now + FIRST_LOOK);
+        assert_eq!(updates.updater.status(), Status::Idle);
+        updates.updater.set(Status::Ready(NEW));
+        assert!(!updates.waits());
+        assert!(matches!(
+            updates.finish(false, None),
+            Err(Problem::NotAPackage)
+        ));
+    }
 
     struct Shown {
         updates: Updates,

@@ -54,7 +54,9 @@ pub use time::{day_of, today};
 /// English display name. Translate it for the UI.
 pub const DISPLAY_NAME: &str = "BAE Enhanced";
 /// Stable directory name for settings, caches and plug-ins.
-pub const APP_NAME: &str = "BAE";
+pub const APP_NAME: &str = "BAE-Enhanced";
+/// Visible on the welcome screen and in About, localized by the shell.
+pub const COMMUNITY_LABEL: &str = "Unofficial community build";
 /// Executable / CLI name.
 pub const BINARY_NAME: &str = "bae";
 /// Application version (workspace version).

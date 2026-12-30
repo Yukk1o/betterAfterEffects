@@ -1,9 +1,9 @@
 //! `cargo xtask dist`: release build and packaging into `<target-dir>/dist/`.
 //!
-//! - macOS: `BAE.app` (ad-hoc signed, not notarized) and `BAE-<version>-<arch>-macos.dmg` of it.
+//! - macOS: `BAE-Enhanced.app` (ad-hoc signed, not notarized) and `BAE-Enhanced-<version>-<arch>-macos.dmg` of it.
 //!   The bundle has the app icon (`assets/icons/app/bae.icns`) and declares the `.bae`
 //!   (project folder, shown as one document) and `.baez` (packed project) document types.
-//! - Windows: `BAE-<version>-<arch>-windows/` and a zip of its contents. `bae.exe` must carry
+//! - Windows: `BAE-Enhanced-<version>-<arch>-windows/` and a zip of its contents. `bae-enhanced.exe` must carry
 //!   the app icon and version information (linked in by `apps/bae/build.rs`).
 //!
 //! Sizes are compared with the `app-bundle` and `installer` budgets; they fail the task only
@@ -30,8 +30,8 @@ const USAGE: &str = "\
 Usage: cargo xtask dist [--target <triple>] [--no-build] [--for-trying-updates]
 
 Builds `bae` in release mode and packages it into <target-dir>/dist/:
-  macOS    BAE.app (ad-hoc signed, not notarized) and BAE-<version>-<arch>-macos.dmg
-  Windows  BAE-<version>-<arch>-windows.zip (bae.exe, LICENSE, README.md)
+  macOS    BAE-Enhanced.app (ad-hoc signed, not notarized) and BAE-Enhanced-<version>-<arch>-macos.dmg
+  Windows  BAE-Enhanced-<version>-<arch>-windows.zip (bae-enhanced.exe, LICENSE, README.md)
 Both include ThirdPartyNotices/ (licenses of bundled third-party assets).
 One that was built with BAE_UPDATE_KEY or BAE_UPDATE_RELEASES takes its updates from elsewhere
 and is packaged with --for-trying-updates alone.
@@ -133,14 +133,15 @@ fn unpack(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-const BUNDLE_ID: &str = "io.github.felixdad.bae";
-const BUNDLE_NAME: &str = "BAE";
+const BUNDLE_ID: &str = "io.github.yukk1o.bae-enhanced";
+const BUNDLE_NAME: &str = "BAE-Enhanced";
 /// The disk image's link to `/Applications`.
 const APPLICATIONS: &str = "Applications";
 const MIN_MACOS: &str = "12.0";
 /// `Contents/Resources/<ICON_NAME>.icns` (`CFBundleIconFile`).
 const ICON_NAME: &str = "bae";
-/// Uniform type identifiers the bundle exports for its documents.
+/// Import the stock UTIs so both applications recognize the same files.
+/// Only the original application should claim ownership.
 /// A `.bae` folder, what earlier versions saved.
 const PROJECT_UTI: &str = "io.github.felixdad.bae.project";
 /// A `.bae` file. macOS tells the two apart by what they are, as with
@@ -189,7 +190,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     }
     if target.is_macos() && !cfg!(target_os = "macos") {
         // Without the ad-hoc signature the bundle is reported as "damaged" once downloaded.
-        bail!("packaging BAE.app needs `codesign`, so it has to run on macOS");
+        bail!("packaging BAE-Enhanced.app needs `codesign`, so it has to run on macOS");
     }
     let version = ws.package(APP_PACKAGE)?.version.clone();
 
@@ -224,7 +225,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         recreate_dir(&stage)?;
         let app = assemble_macos_bundle(&ws, binaries, &version, build_time(), &stage)?;
         sign_bundle_ad_hoc(&app)?;
-        // The disk image holds BAE.app and a link to /Applications to drag it
+        // The disk image holds BAE-Enhanced.app and a link to /Applications to drag it
         // onto, as Mac installers do, in a window that says so.
         #[cfg(unix)]
         std::os::unix::fs::symlink("/Applications", stage.join(APPLICATIONS))
@@ -303,7 +304,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     );
     if target.is_macos() {
         println!(
-            "  note: BAE.app is ad-hoc signed and not notarized; open it the first time with \
+            "  note: BAE-Enhanced.app is ad-hoc signed and not notarized; open it the first time with \
              right-click > Open, or System Settings > Privacy & Security > Open Anyway."
         );
     }
@@ -368,7 +369,7 @@ fn assemble_macos_bundle(
     Ok(app)
 }
 
-/// Builds `dist/BAE-<version>-<arch>-windows/` and zips its contents (at the archive root).
+/// Builds `dist/BAE-Enhanced-<version>-<arch>-windows/` and zips its contents (at the archive root).
 fn package_windows(
     ws: &Workspace,
     binaries: Binaries<'_>,
@@ -381,7 +382,7 @@ fn package_windows(
     let name = format!("{BUNDLE_NAME}-{version}-{}-windows", target.arch());
     let stage = dist.join(&name);
     recreate_dir(&stage)?;
-    copy_file(binaries.app, &stage.join(target.exe_name(APP_BIN)))?;
+    copy_file(binaries.app, &stage.join(target.exe_name("bae-enhanced")))?;
     copy_file(
         binaries.runner,
         &stage.join(target.exe_name(AEX_RUNNER_BIN)),
@@ -418,32 +419,32 @@ fn package_windows(
     Ok((stage, zip))
 }
 
-/// In the folder beside `bae.exe` that BAE looks for plug-ins in first
+/// In the folder beside `bae-enhanced.exe` that BAE looks for plug-ins in first
 /// (`bae_platform::AppDirs::own_folders`).
 const PLUG_INS_NOTE: &str = "\
 插件放在这里：AE 的 .aex 文件（连同它自带的文件夹），或者 BAE 的插件文件夹。
-直接放在 bae.exe 旁边不行，要放进这个文件夹。放好以后重新打开 BAE，
+直接放在 bae-enhanced.exe 旁边不行，要放进这个文件夹。放好以后重新打开 BAE，
 或者在“首选项 > 插件和脚本文件夹”里点“重新查找”。
 
 升级 BAE：把新的安装包解压到同一个地方、覆盖旧文件，放在这里的插件都还在。
 把旧文件夹整个删掉再解压，或者解压到别的地方，这里的插件就没有了。
 想升级时完全不用管，请放到你自己的文件夹，换哪个版本的 BAE 都会去那里找：
-    C:\\Users\\<你的用户名>\\AppData\\Local\\BAE\\Plug-ins
-    （打开方法：把 %LOCALAPPDATA%\\BAE\\Plug-ins 粘贴到文件资源管理器的地址栏，按回车）
+    C:\\Users\\<你的用户名>\\AppData\\Local\\BAE-Enhanced\\Plug-ins
+    （打开方法：把 %LOCALAPPDATA%\\BAE-Enhanced\\Plug-ins 粘贴到文件资源管理器的地址栏，按回车）
 
 名字写在括号里的文件夹，比如“(停用)”，会跳过。
 蓝宝石、Red Giant 这类有安装程序的插件，要用它自己的安装程序装。
 
 Put plug-ins here: After Effects .aex files (with the folders they come with), or BAE plug-in
-folders. Not beside bae.exe, but in this folder. Then open BAE again, or choose
+folders. Not beside bae-enhanced.exe, but in this folder. Then open BAE again, or choose
 Search Again in Preferences > Plug-in & Script Folders.
 
 Updating BAE: when the new package is unpacked to the same place, over the old files, the
 plug-ins in here stay. They are gone when the old folder is deleted first, and are not there when
 the new one is unpacked somewhere else. To never think about it, put them in your own folder,
 where every version of BAE looks:
-    C:\\Users\\<your name>\\AppData\\Local\\BAE\\Plug-ins
-    (paste %LOCALAPPDATA%\\BAE\\Plug-ins into the address bar of File Explorer and press Enter)
+    C:\\Users\\<your name>\\AppData\\Local\\BAE-Enhanced\\Plug-ins
+    (paste %LOCALAPPDATA%\\BAE-Enhanced\\Plug-ins into the address bar of File Explorer and press Enter)
 
 A folder with its name in parentheses, such as \"(off)\", is passed over.
 Plug-ins that have an installer (Sapphire, Red Giant) have to be installed with it.
@@ -453,19 +454,19 @@ Plug-ins that have an installer (Sapphire, Red Giant) have to be installed with 
 const SCRIPTS_NOTE: &str = "\
 脚本放在这里（.jsx、.jsxbin）：出现在“文件 > 脚本”里。
 面板脚本放进这里的 ScriptUI Panels：出现在“窗口”菜单里。
-直接放在 bae.exe 旁边不行，要放进这个文件夹。放好以后重新打开 BAE，
+直接放在 bae-enhanced.exe 旁边不行，要放进这个文件夹。放好以后重新打开 BAE，
 或者在“首选项 > 插件和脚本文件夹”里点“重新查找”。
 装给 AE 的脚本不用拷过来，BAE 会在原处找到。
 
 升级 BAE：把新的安装包解压到同一个地方、覆盖旧文件，放在这里的脚本都还在。
 把旧文件夹整个删掉再解压，或者解压到别的地方，这里的脚本就没有了。
 想升级时完全不用管，请放到你自己的文件夹，换哪个版本的 BAE 都会去那里找：
-    C:\\Users\\<你的用户名>\\AppData\\Local\\BAE\\Scripts
-    （打开方法：把 %LOCALAPPDATA%\\BAE\\Scripts 粘贴到文件资源管理器的地址栏，按回车）
+    C:\\Users\\<你的用户名>\\AppData\\Local\\BAE-Enhanced\\Scripts
+    （打开方法：把 %LOCALAPPDATA%\\BAE-Enhanced\\Scripts 粘贴到文件资源管理器的地址栏，按回车）
 
 Put scripts here (.jsx, .jsxbin): they are in File > Scripts.
 Scripts with a panel go into ScriptUI Panels in here: they are in the Window menu.
-Not beside bae.exe, but in this folder. Then open BAE again, or choose
+Not beside bae-enhanced.exe, but in this folder. Then open BAE again, or choose
 Search Again in Preferences > Plug-in & Script Folders.
 Scripts installed for After Effects are found where they are.
 
@@ -473,11 +474,11 @@ Updating BAE: when the new package is unpacked to the same place, over the old f
 in here stay. They are gone when the old folder is deleted first, and are not there when the new
 one is unpacked somewhere else. To never think about it, put them in your own folder, where every
 version of BAE looks:
-    C:\\Users\\<your name>\\AppData\\Local\\BAE\\Scripts
-    (paste %LOCALAPPDATA%\\BAE\\Scripts into the address bar of File Explorer and press Enter)
+    C:\\Users\\<your name>\\AppData\\Local\\BAE-Enhanced\\Scripts
+    (paste %LOCALAPPDATA%\\BAE-Enhanced\\Scripts into the address bar of File Explorer and press Enter)
 ";
 
-/// The folders for what the user adds, beside `bae.exe`: in each only its note, with a name that
+/// The folders for what the user adds, beside `bae-enhanced.exe`: in each only its note, with a name that
 /// nothing of the user's has. So a package unpacked over an older one takes nothing away.
 const USER_FOLDERS: [(&str, &str, &str); 2] = [
     ("Plug-ins", "BAE - put plug-ins here.txt", PLUG_INS_NOTE),
@@ -543,7 +544,7 @@ fn verify_bundle_signature(app: &Path) -> Result<()> {
             .args(["--verify", "--deep", "--strict", "--verbose=2"])
             .arg(app),
     )
-    .context("BAE.app does not have a valid code signature")
+    .context("BAE-Enhanced.app does not have a valid code signature")
 }
 
 fn recreate_dir(dir: &Path) -> Result<()> {
@@ -585,7 +586,7 @@ fn document_type<'a>(name: &'a str, uti: &'a str, package: bool) -> Plist<'a> {
     let mut entries = vec![
         ("CFBundleTypeName", Str(name)),
         ("CFBundleTypeRole", Str("Editor")),
-        ("LSHandlerRank", Str("Owner")),
+        ("LSHandlerRank", Str("Alternate")),
         ("LSItemContentTypes", strings(&[uti])),
         ("CFBundleTypeIconSystemGenerated", Bool(true)),
     ];
@@ -595,8 +596,8 @@ fn document_type<'a>(name: &'a str, uti: &'a str, package: bool) -> Plist<'a> {
     Dict(entries)
 }
 
-/// One `UTExportedTypeDeclarations` entry for a file name extension.
-fn exported_type<'a>(
+/// One `UTImportedTypeDeclarations` entry for a file name extension.
+fn imported_type<'a>(
     uti: &'a str,
     description: &'a str,
     conforms_to: &[&'a str],
@@ -683,21 +684,21 @@ pub fn info_plist(version: &str, built: u64) -> String {
             ]),
         ),
         (
-            "UTExportedTypeDeclarations",
+            "UTImportedTypeDeclarations",
             Array(vec![
-                exported_type(
+                imported_type(
                     PROJECT_UTI,
                     "BAE Project",
                     &["com.apple.package", "public.composite-content"],
                     "bae",
                 ),
-                exported_type(
+                imported_type(
                     PACKAGE_UTI,
                     "BAE Project Package",
                     &["public.data", "public.composite-content"],
                     "baez",
                 ),
-                exported_type(
+                imported_type(
                     PROJECT_FILE_UTI,
                     "BAE Project",
                     &["public.data", "public.composite-content"],
@@ -901,11 +902,11 @@ mod tests {
         assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist"));
         assert!(xml.ends_with("</dict>\n</plist>\n"));
         for (key, value) in [
-            ("CFBundleName", "<string>BAE</string>"),
+            ("CFBundleName", "<string>BAE-Enhanced</string>"),
             ("CFBundleDisplayName", "<string>BAE增强版</string>"),
             (
                 "CFBundleIdentifier",
-                "<string>io.github.felixdad.bae</string>",
+                "<string>io.github.yukk1o.bae-enhanced</string>",
             ),
             ("CFBundleExecutable", "<string>bae</string>"),
             ("CFBundlePackageType", "<string>APPL</string>"),
@@ -930,9 +931,12 @@ mod tests {
             assert_eq!(xml.matches(open).count(), xml.matches(close).count());
         }
         for uti in [PROJECT_UTI, PACKAGE_UTI, PROJECT_FILE_UTI] {
-            // Declared as a document type and exported as a type.
+            // Declared as a document type and imported as a type.
             assert_eq!(xml.matches(&format!("<string>{uti}</string>")).count(), 2);
         }
+        assert!(!xml.contains("<string>Owner</string>"));
+        assert!(xml.contains("<key>UTImportedTypeDeclarations</key>"));
+        assert!(!xml.contains("<key>UTExportedTypeDeclarations</key>"));
         assert!(xml.contains("<key>LSTypeIsPackage</key>"));
         assert!(xml.contains("\t\t\t\t<string>com.apple.package</string>\n"));
     }
@@ -980,17 +984,17 @@ mod tests {
         );
         assert_eq!(
             get(
-                "UTExportedTypeDeclarations.0.UTTypeTagSpecification.public\\.filename-extension.0"
+                "UTImportedTypeDeclarations.0.UTTypeTagSpecification.public\\.filename-extension.0"
             ),
             "bae"
         );
         assert_eq!(
-            get("UTExportedTypeDeclarations.0.UTTypeConformsTo.0"),
+            get("UTImportedTypeDeclarations.0.UTTypeConformsTo.0"),
             "com.apple.package"
         );
         assert_eq!(
             get(
-                "UTExportedTypeDeclarations.1.UTTypeTagSpecification.public\\.filename-extension.0"
+                "UTImportedTypeDeclarations.1.UTTypeTagSpecification.public\\.filename-extension.0"
             ),
             "baez"
         );
@@ -1107,7 +1111,7 @@ mod tests {
         };
         let app =
             assemble_macos_bundle(&test_workspace(&tmp), binaries, "0.1.0", BUILT, &tmp).unwrap();
-        assert_eq!(file_name(&app), "BAE.app");
+        assert_eq!(file_name(&app), "BAE-Enhanced.app");
         let contents = app.join("Contents");
         assert_eq!(fs::read(contents.join("MacOS/bae")).unwrap(), b"binary");
         assert_eq!(
@@ -1219,8 +1223,8 @@ mod tests {
             Some(&shaders),
         )
         .unwrap();
-        assert_eq!(file_name(&stage), "BAE-0.1.0-x86_64-windows");
-        assert_eq!(file_name(&zip), "BAE-0.1.0-x86_64-windows.zip");
+        assert_eq!(file_name(&stage), "BAE-Enhanced-0.1.0-x86_64-windows");
+        assert_eq!(file_name(&zip), "BAE-Enhanced-0.1.0-x86_64-windows.zip");
         let names = zip_entries(&zip).into_iter().map(|e| e.0);
         // (What is in there changes with every plug-in: `the_market_comes_along`.)
         let names: Vec<String> = names.filter(|n| !n.starts_with("market/")).collect();
@@ -1240,10 +1244,10 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, name).unwrap();
         }
-        fs::write(installed.join("bae.exe"), b"old").unwrap();
+        fs::write(installed.join("bae-enhanced.exe"), b"old").unwrap();
         let mut archive = zip::ZipArchive::new(File::open(&zip).unwrap()).unwrap();
         archive.extract(&installed).unwrap();
-        assert_eq!(fs::read(installed.join("bae.exe")).unwrap(), b"MZ");
+        assert_eq!(fs::read(installed.join("bae-enhanced.exe")).unwrap(), b"MZ");
         for name in mine {
             assert_eq!(fs::read_to_string(installed.join(name)).unwrap(), name);
         }
@@ -1274,7 +1278,7 @@ mod tests {
                 "ThirdPartyNotices/UI-Skins/NOTICE",
                 "ThirdPartyNotices/ufbx.txt",
                 "bae-aex-runner.exe",
-                "bae.exe",
+                "bae-enhanced.exe",
                 "shaders/",
                 "shaders/fxc/",
                 "shaders/fxc/v1/",

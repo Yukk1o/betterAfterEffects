@@ -161,6 +161,7 @@ const ZH: &[(&str, &str)] = &[
         "把当前布局和快捷键存成一个新工作区。",
     ),
     ("BAE Enhanced", "BAE增强版"),
+    ("Unofficial community build", "社区版，非官方"),
     ("Welcome to BAE Enhanced", "欢迎使用 BAE增强版"),
     ("Upstream Repository", "上游仓库"),
     ("Close", "关闭"),

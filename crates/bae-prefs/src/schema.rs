@@ -351,6 +351,22 @@ pub struct Page {
 
 /// Preferences AE 26 keeps without a control in the dialog.
 pub static HIDDEN: &[Pref] = &[
+    // Recognize existing profiles without offering an upstream installer.
+    b(
+        "updates.check_automatically",
+        "Check for new versions automatically",
+        true,
+    ),
+    b(
+        "updates.download_in_background",
+        "Download new versions in the background, then ask",
+        true,
+    ),
+    b(
+        "updates.install_automatically",
+        "Install them when BAE quits, without asking",
+        false,
+    ),
     b(
         crate::keys::CACHE_FRAMES_WHEN_IDLE,
         "Cache Frames When Idle",

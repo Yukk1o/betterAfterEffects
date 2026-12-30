@@ -744,10 +744,12 @@ impl Workspace {
         updates.is_some_and(|u| u.shows() || self.settings.is_open())
     }
 
-    /// Help ▸ Check for Updates…, and the button in Preferences.
+    /// Help ▸ Enhanced Releases…, and the button in Preferences.
     pub fn check_for_updates(&mut self) {
         if let Some(updates) = &mut self.updates {
             updates.check();
+        } else {
+            bae_platform::open(std::path::Path::new(bae_platform::links::ENHANCED_RELEASES));
         }
     }
 

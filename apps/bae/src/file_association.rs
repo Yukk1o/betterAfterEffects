@@ -8,9 +8,8 @@
 //! application's Capabilities under `RegisteredApplications`); it never
 //! writes `UserChoice`, which only the user may change.
 //!
-//! BAE's own project files open in the newest BAE that was started: Windows
-//! registers it (`file_association/registration.rs`), macOS goes by the build
-//! number in `Info.plist`.
+//! The enhanced edition offers an alternative handler for the same projects.
+//! It never assigns itself as their default or upgrades the official classes.
 //!
 //! Preferences ▸ Startup & Repair ▸ File Association (BAE's group) shows the
 //! app that opens `.aep` files and changes it when the user asks: on macOS
@@ -168,24 +167,29 @@ mod registration;
 
 /// The ProgID of `.aep` files opened by BAE.
 #[cfg(any(windows, test))]
-pub const AE_PROG_ID: &str = "BAE.AEProject";
+pub const AE_PROG_ID: &str = "BAEEnhanced.AEProject";
 
 /// Windows: the ProgID of `.bae` and `.baez` files.
 #[cfg(any(windows, test))]
-pub const PROJECT_FILE_PROG_ID: &str = "BAE.ProjectFile";
+pub const PROJECT_FILE_PROG_ID: &str = "BAEEnhanced.ProjectFile";
 
 /// Windows: the class of the `.bae` project folders of earlier versions (their
 /// `desktop.ini`, [`mark_project_folder`]); its default verb opens the folder
 /// in BAE.
 #[cfg(any(windows, test))]
-pub const PROJECT_PROG_ID: &str = "BAE.Project";
+pub const PROJECT_PROG_ID: &str = "BAEEnhanced.Project";
 
-/// Registers BAE for the current user: as the app of its project files
-/// (`.bae`, `.baez`: a double-click opens them, on a network drive too), as an
-/// "Open With" choice for `.aep` files, and as what opens `.bae` folders
-/// ([`PROJECT_PROG_ID`]). What is registered for a newer BAE, and files that
-/// open in another app, stay as they are. Test copies and debug builds do not
-/// register themselves. Runs on a worker (a few registry reads at every start).
+#[cfg(windows)]
+fn should_register(exe: &Path) -> bool {
+    registration::registers(
+        exe,
+        cfg!(debug_assertions),
+        std::env::var_os(bae_platform::dirs::HOME_ENV).is_some_and(|home| !home.is_empty()),
+    )
+}
+
+/// Register only the community edition's Open With entries and folder verb.
+/// Portable and debug copies leave the registry untouched.
 pub fn register_open_with() {
     #[cfg(windows)]
     {
@@ -193,12 +197,7 @@ pub fn register_open_with() {
             .name("bae-file-association".into())
             .spawn(|| {
                 if let Ok(exe) = std::env::current_exe()
-                    && registration::registers(
-                        &exe,
-                        cfg!(debug_assertions),
-                        std::env::var_os(bae_platform::dirs::HOME_ENV)
-                            .is_some_and(|home| !home.is_empty()),
-                    )
+                    && should_register(&exe)
                     && let Err(error) = win::register(&exe)
                 {
                     tracing::warn!("could not register BAE for its file types: {error}");
@@ -218,7 +217,13 @@ pub fn register_open_with() {
 /// Zipping drops the ini's attributes, so every open and save checks it.
 pub fn mark_project_folder(dir: &Path) {
     #[cfg(windows)]
-    if let Err(error) = std::env::current_exe().and_then(|exe| win::mark(dir, &exe)) {
+    if let Err(error) = std::env::current_exe().and_then(|exe| {
+        if should_register(&exe) {
+            win::mark(dir, &exe)
+        } else {
+            Ok(())
+        }
+    }) {
         tracing::warn!(
             "{} will not open in BAE from Explorer: {error}",
             dir.display()
@@ -249,8 +254,7 @@ mod win {
     use windows::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
-        RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegEnumValueW, RegGetValueW, RegOpenKeyExW,
-        RegSetKeyValueW,
+        RRF_RT_REG_SZ, RegCloseKey, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW,
     };
     use windows::Win32::UI::Shell::{
         ASSOCF_NONE, ASSOCSTR, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW,
@@ -318,13 +322,6 @@ mod win {
                 )
             })
         }
-
-        fn remove(&self, key: &str, name: &str) -> std::io::Result<()> {
-            // SAFETY: both strings are NUL-terminated for the call.
-            check(unsafe {
-                RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name))
-            })
-        }
     }
 
     pub(super) fn register(exe: &Path) -> std::io::Result<()> {
@@ -344,8 +341,8 @@ mod win {
     /// [`super::mark_project_folder`] with `exe` as BAE.
     pub(super) fn mark(dir: &Path, exe: &Path) -> std::io::Result<()> {
         use windows::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_SYSTEM,
-            FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW,
+            FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES,
+            SetFileAttributesW,
         };
         let attributes = |path: &Path, value: FILE_FLAGS_AND_ATTRIBUTES| {
             // SAFETY: a NUL-terminated path for the call.
@@ -354,14 +351,15 @@ mod win {
         };
         let ini = dir.join("desktop.ini");
         let wanted = super::desktop_ini(exe);
+        // Leave another installation's desktop.ini and its Explorer defaults alone.
         match std::fs::read(&ini) {
             Ok(bytes) if bytes == wanted => {}
-            // A hidden system file is not replaced in place.
-            Ok(_) => {
-                attributes(&ini, FILE_ATTRIBUTE_NORMAL)?;
-                std::fs::write(&ini, &wanted)?;
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                use std::io::Write;
+                std::fs::File::create_new(&ini)?.write_all(&wanted)?;
             }
-            Err(_) => std::fs::write(&ini, &wanted)?,
+            Err(error) => return Err(error),
         }
         attributes(&ini, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)?;
         let mut permissions = std::fs::metadata(dir)?.permissions();
@@ -486,7 +484,7 @@ mod win {
             };
             result.0 as isize > 32
         };
-        if !(windows_11() && open(w!("ms-settings:defaultapps?registeredAppUser=BAE")))
+        if !(windows_11() && open(w!("ms-settings:defaultapps?registeredAppUser=BAE-Enhanced")))
             && !open(w!("ms-settings:defaultapps"))
         {
             tracing::warn!("could not open Default apps in Settings");
@@ -524,7 +522,7 @@ mod tests {
             .collect();
         assert_eq!(
             String::from_utf16(&units).unwrap(),
-            "[.ShellClassInfo]\r\nDirectoryClass=BAE.Project\r\nIconResource=C:\\程序\\BAE\\bae.exe,0\r\n"
+            "[.ShellClassInfo]\r\nDirectoryClass=BAEEnhanced.Project\r\nIconResource=C:\\程序\\BAE\\bae.exe,0\r\n"
         );
     }
 

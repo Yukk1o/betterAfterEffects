@@ -204,7 +204,7 @@ pub fn extra_items() -> Vec<(&'static str, MenuItemSpec)> {
     vec![
         (
             "shell.help.check_updates",
-            MenuItemSpec::new(&["Help"], "Check for Updates...", crate::updates::CHECK)
+            MenuItemSpec::new(&["Help"], "Enhanced Releases...", crate::updates::CHECK)
                 .group(10)
                 .order(1),
         ),

@@ -117,6 +117,15 @@ fn version_line_and_about() {
     let license = bae_ui::tr("License: {license}").replace("{license}", "Apache-2.0");
     assert!(h.query_by_label(&license).is_some());
     assert!(find_text(&h, bae_platform::VERSION).is_some());
+    assert!(find_text(&h, bae_ui::tr(bae_platform::COMMUNITY_LABEL)).is_some());
+    let _ = bae_platform::take_launches();
+    h.state_mut().workspace.check_for_updates();
+    assert_eq!(
+        bae_platform::take_launches(),
+        [bae_platform::Launch::Open(
+            bae_platform::links::ENHANCED_RELEASES.into()
+        )]
+    );
     let _ = bae_platform::take_launches();
     let repository = "github.com/FELIXDAD/BetterEffects";
     let at = find_text(&h, repository).unwrap();

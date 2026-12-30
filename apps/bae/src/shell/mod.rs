@@ -945,7 +945,7 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
     if let Some(words) = last_words {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title(bae_platform::APP_NAME)
+            .set_title(tr(bae_platform::DISPLAY_NAME))
             .set_description(words)
             .show();
     }

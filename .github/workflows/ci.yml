@@ -307,9 +307,9 @@ jobs:
           cargo xtask dist --no-build
           version="$(jq -er .version size-report.json)"
           if [[ "$RUNNER_OS" == macOS ]]; then
-            archive="target/dist/BAE-$version-aarch64-macos.dmg"
+            archive="target/dist/BAE-Enhanced-$version-aarch64-macos.dmg"
           else
-            archive="target/dist/BAE-$version-x86_64-windows.zip"
+            archive="target/dist/BAE-Enhanced-$version-x86_64-windows.zip"
           fi
           test -s "$archive"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
@@ -321,15 +321,15 @@ jobs:
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($metadata.packages | Where-Object name -eq 'bae').version
           $expected = ($version -replace '[-+].*$') + '.0'
-          $archive = Join-Path $metadata.target_directory "dist/BAE-$version-x86_64-windows.zip"
+          $archive = Join-Path $metadata.target_directory "dist/BAE-Enhanced-$version-x86_64-windows.zip"
           $check = Join-Path $env:RUNNER_TEMP 'version-check'
           Expand-Archive -LiteralPath $archive -DestinationPath $check -Force
-          $info = (Get-Item -LiteralPath (Join-Path $check 'bae.exe')).VersionInfo
+          $info = (Get-Item -LiteralPath (Join-Path $check 'bae-enhanced.exe')).VersionInfo
           $file = [version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
           $product = [version]::new($info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart, $info.ProductPrivatePart)
           if ($info.FileVersion -cne $expected -or $info.ProductVersion -cne $expected -or
               "$file" -ne $expected -or "$product" -ne $expected -or
-              $info.ProductName -cne 'BAE增强版' -or $info.FileDescription -cne 'BAE增强版') {
+              $info.ProductName -cne 'BAE增强版' -or $info.FileDescription -cne 'BAE增强版（社区版，非官方）') {
             $info | Format-List *
             throw "Expected BAE file and product versions $expected"
           }
@@ -344,9 +344,9 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             hdiutil attach -readonly -nobrowse -mountpoint "$to" "$ARCHIVE"
             trap 'hdiutil detach "$to"' EXIT
-            "$py" tools/ci/system_libraries.py "$to"/BAE.app/Contents/MacOS/*
+            "$py" tools/ci/system_libraries.py "$to"/BAE-Enhanced.app/Contents/MacOS/*
             # (And nothing that the oldest macOS it is for does not have, #2849.)
-            "$py" tools/ci/oldest_macos.py "$to"/BAE.app
+            "$py" tools/ci/oldest_macos.py "$to"/BAE-Enhanced.app
           else
             "$py" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$ARCHIVE" "$to"
             "$py" tools/ci/system_libraries.py "$to"/*.exe
@@ -361,9 +361,9 @@ jobs:
           mount="$(mktemp -d "$RUNNER_TEMP/bae-volume.XXXXXX")"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$DMG"
           trap 'hdiutil detach "$mount"' EXIT
-          app="$RUNNER_TEMP/bundle-check/BAE.app"
+          app="$RUNNER_TEMP/bundle-check/BAE-Enhanced.app"
           mkdir -p "$(dirname "$app")"
-          ditto "$mount/BAE.app" "$app"
+          ditto "$mount/BAE-Enhanced.app" "$app"
           test -x "$app/Contents/MacOS/bae"
           version="$(jq -er .version size-report.json)"
           plist="$app/Contents/Info.plist"
@@ -377,7 +377,7 @@ jobs:
           echo "spctl: $verdict"
           syspolicy_check distribution "$app" || true
           if ! grep -Eq ': (rejected|accepted)$' <<<"$verdict"; then
-            echo "::error::BAE.app has a code signature error: $verdict"
+            echo "::error::BAE-Enhanced.app has a code signature error: $verdict"
             exit 1
           fi
 
@@ -443,12 +443,12 @@ jobs:
       - name: Press the keys, use the mouse
         shell: pwsh
         run: |
-          $zip = (Get-ChildItem package -Recurse -Filter 'BAE-*-x86_64-windows.zip')[0].FullName
+          $zip = (Get-ChildItem package -Recurse -Filter 'BAE-Enhanced-*-x86_64-windows.zip')[0].FullName
           Expand-Archive -LiteralPath $zip -DestinationPath program
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           pip install pillow comtypes --quiet
           $env:BAE_PACKAGE = $zip
-          python tools/windows/run_all.py program/bae.exe out ${{ matrix.test }}
+          python tools/windows/run_all.py program/bae-enhanced.exe out ${{ matrix.test }}
           exit $LASTEXITCODE
 
       - uses: actions/upload-artifact@v4
