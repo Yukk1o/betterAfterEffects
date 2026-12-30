@@ -18,6 +18,7 @@ use crate::gpu_preview::{GpuPreview, PreviewImage};
 use crate::project::{DropPlacement, ItemDrag};
 use crate::render::{self, Affine, View};
 use crate::session::SharedSession;
+use crate::session::moves::moved;
 use crate::tools::cursor::{self, Hover};
 use crate::tools::{Tool, ViewRequest};
 use crate::why;
@@ -37,11 +38,13 @@ pub(crate) use follow::merged;
 mod free_transform;
 mod gizmo3d;
 mod group_edit;
+pub(crate) mod guide_menu;
 pub(crate) mod guides;
 pub(crate) mod layer_masks;
 mod layout;
 mod look_at;
 mod menu;
+mod mesh_points;
 mod motion_path;
 mod motion_sketch;
 mod navigator;
@@ -401,6 +404,8 @@ pub struct CompositionViewer {
     preview_3d: Option<(PrimPath, u64, bool)>,
     /// The expression error banner.
     banner: errors::Banner,
+    /// The line about characters that are missing in the picture.
+    missing_text: errors::MissingText,
     /// Magnification (1 = 100%: one comp pixel per screen pixel); `None` =
     /// fitted to the panel.
     zoom: Option<f32>,
@@ -432,6 +437,8 @@ pub struct CompositionViewer {
     locked: bool,
     /// The comp a locked viewer keeps showing (AE's viewer lock).
     pinned: Option<PrimPath>,
+    /// The items that moved up to here ([`crate::session::Session::items_moved`]).
+    moves_seen: Option<usize>,
     /// Zoom step requested by a shortcut, applied in `ui` (needs the panel rect).
     pending_zoom: Option<bool>,
     /// View ▸ Zoom to 100 % (/) waits for the frame's area.
@@ -523,6 +530,8 @@ pub struct CompositionViewer {
     mask_start_color: Option<[u8; 4]>,
     /// A camera tool drag.
     camera_drag: Option<camera_tool::CameraDrag>,
+    /// A point of a path or a shape was being drawn in the last frame.
+    was_drawing: bool,
 }
 
 #[cfg(test)]
@@ -822,9 +831,14 @@ impl CompositionViewer {
         match self.nudge.take() {
             Some(Nudge::Vertices(drag, _)) if drag.changed() => drag.commit(cx, session, info),
             Some(Nudge::Layers(drag, _)) => {
-                let time = session.lock().time(&info.path);
+                let (time, keys) = {
+                    let s = session.lock();
+                    (s.time(&info.path), s.selected_keys.clone())
+                };
                 let edits = drag.commit(cx.stage, time);
+                let edits = common::with_selected_keys(cx.stage, &keys, edits);
                 if !edits.is_empty() {
+                    common::keep_selected(cx.stage, session, &edits);
                     cx.invoke_with("attr.set_many", json!({ "edits": edits }));
                 }
             }
@@ -1155,6 +1169,15 @@ impl Panel for CompositionViewer {
             let session = crate::common::session(cx.resources);
             return self.type_tool.format(&action.id, cx, &session);
         }
+        // Enter ends Free Transform, and opens no layer with that.
+        if action.id == crate::actions::ids::OPEN_SOURCE
+            && let Some(free) = &self.select.free
+        {
+            if !free.dragging() {
+                self.select.free = None;
+            }
+            return true;
+        }
         if action.id == view3d::ids::LAST && self.esc_taken {
             self.escape = true;
             return true;
@@ -1310,6 +1333,10 @@ impl Panel for CompositionViewer {
         self.saved = opts;
         self.prefs = prefs::ViewerPrefs::current(cx.resources);
         crate::import::drop_on_panel(ui, cx);
+        let moves = session.lock().items_moved(&mut self.moves_seen).to_vec();
+        if let Some(to) = (self.pinned.as_ref()).and_then(|p| moved(&moves, p)) {
+            self.pinned = Some(to);
+        }
         // A viewer opened locked takes its comp; locking keeps the comp shown.
         if let Some(p) = session.lock().viewer_pins.remove(cx.panel.as_str()) {
             self.pinned = Some(p);
@@ -1743,11 +1770,21 @@ impl Panel for CompositionViewer {
         }
         // A value drag that ended without a commit (e.g. cancelled) must not leave
         // its preview behind (a committed one stays until its command has run;
-        // text being typed stays while its field has focus).
-        if !ui.input(|i| i.pointer.any_down()) && ui.memory(|m| m.focused().is_none()) {
+        // text being typed stays while its field has focus; an open color picker
+        // keeps its live preview until OK or Cancel, #2838).
+        // In the pass in which the button is let go it is still there: a panel drawn after
+        // this one commits it then, and has to know that it was a drag.
+        if !ui.input(|i| i.pointer.any_down())
+            && ui.memory(|m| m.focused().is_none())
+            && !bae_ui::color_picker::open_last_pass(ui.ctx())
+        {
             let mut s = session.lock();
             if s.scrub.as_ref().is_some_and(|s| s.committed.is_none()) {
-                s.scrub = None;
+                if ui.input(|i| i.pointer.any_released()) {
+                    ui.ctx().request_repaint();
+                } else {
+                    s.scrub = None;
+                }
             }
         }
         // Nudges end when no arrow key is down (one undo step).
@@ -1786,6 +1823,9 @@ impl Panel for CompositionViewer {
             || session.lock().remote_editing()
             || self.nudge.is_some()
             || self.select.drag.is_some()
+            || self.select.path_dragging()
+            || self.pen.path_preview().is_some()
+            || self.feather.path_preview().is_some()
             || self.type_tool.edited_layer().is_some();
         let playback = session
             .lock()
@@ -2063,7 +2103,11 @@ impl Panel for CompositionViewer {
                 let groups = &self.select.group_drags;
                 commits.extend(groups.iter().flat_map(|d| d.commit(cx.stage, time)));
             }
-            let auto_key = session.lock().auto_key;
+            let (auto_key, keys) = {
+                let s = session.lock();
+                (s.auto_key, s.selected_keys.clone())
+            };
+            let commits = common::with_selected_keys(cx.stage, &keys, commits);
             follow::overrides(cx.stage, time, auto_key, commits, previews.clone())
         };
         if edits.is_empty() {
@@ -2109,6 +2153,8 @@ impl Panel for CompositionViewer {
                 s.expr_errors = comp.errors.clone();
             }
         }
+        // (Where expressions follow the drag, all of this is in the evaluation already, with
+        // what they make of it.)
         if !follow {
             if let Some(drag) = drag {
                 apply_overrides(std::sync::Arc::make_mut(&mut comp), drag);
@@ -2130,7 +2176,7 @@ impl Panel for CompositionViewer {
         }
         let now = std::time::Instant::now();
         if !edits.is_empty() && self.followers.due(now) {
-            eval.set_overrides(with_edits);
+            eval.set_overrides(with_edits.clone());
             if let Ok(evaluated) = eval.evaluate_comp_shared(cx.stage, &info.path, time) {
                 follow::look(&mut self.followers, evaluated, &mut comp, now);
                 follow = self.followers.follow();
@@ -2524,7 +2570,8 @@ impl Panel for CompositionViewer {
         let outer = Affine::new(DMat4::IDENTITY);
         // Editing the points of a path: AE hides the layer's box and anchor.
         let points_edited = tool == Tool::Selection
-            && (!self.select.vertices.is_empty()
+            && (self.select.path_editing()
+                || !self.select.vertices.is_empty()
                 || !select_tool::targeted_paths(cx.stage, &session.lock(), &self.select.vertices)
                     .is_empty());
         // View ▸ Show Layer Controls off: the tools still work, unseen.
@@ -2822,6 +2869,16 @@ impl Panel for CompositionViewer {
             &painter,
             None,
         );
+        // Each point of the Pen and each press of a shape tool turn Toggle Mask and Shape
+        // Path Visibility on, also when it was turned off by hand in between; a tool taken or
+        // a mask selected does not (AE 26.2.1).
+        let pressed = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+        let drawing = self.pen.places_point() || effective.is_shape() && pressed;
+        if drawing && !self.was_drawing {
+            session.lock().view_options.paths = true;
+            ui.ctx().request_repaint();
+        }
+        self.was_drawing = drawing;
         feather_tool::frame(
             &mut self.feather,
             ui,
@@ -2915,23 +2972,33 @@ impl Panel for CompositionViewer {
             &view,
             &painter,
         );
-        let path = motion_path::frame(
-            &mut self.motion_path,
-            ui,
-            &resp,
-            cx,
-            &session,
-            &info,
-            &comp,
-            &view,
-            if puppet.owns {
-                Tool::PuppetPosition
-            } else {
-                effective
-            },
-            &painter,
-            &self.prefs,
-        );
+        // Nor its motion path (AE 26.2.1).
+        let path = if points_edited {
+            self.motion_path.clear();
+            motion_path::PathFrame {
+                owns: false,
+                cursor: None,
+            }
+        } else {
+            motion_path::frame(
+                &mut self.motion_path,
+                ui,
+                &resp,
+                cx,
+                &session,
+                &info,
+                &comp,
+                &view,
+                if puppet.owns {
+                    Tool::PuppetPosition
+                } else {
+                    effective
+                },
+                &painter,
+                &self.prefs,
+                &with_edits,
+            )
+        };
         let guide_busy = guides::frame(
             &mut self.rulers,
             ui,
@@ -2944,30 +3011,33 @@ impl Panel for CompositionViewer {
             effective == Tool::Selection && !puppet.owns && !path.owns && !points.owns && !tracks,
         );
         let select_cursor = if puppet.owns {
-            puppet.cursor
+            puppet.cursor.map(cursor::Cursor::System)
         } else if tracks {
-            Some(egui::CursorIcon::Crosshair)
+            Some(cursor::Cursor::System(egui::CursorIcon::Crosshair))
         } else if points.owns {
-            points.cursor
+            points.cursor.map(cursor::Cursor::System)
         } else if path.owns || sketching || guide_busy {
-            path.cursor
+            path.cursor.map(cursor::Cursor::System)
         } else {
             puppet
                 .cursor
                 .or(points.cursor)
                 .or(path.cursor)
-                .or(select_tool::frame(
-                    &mut self.select,
-                    ui,
-                    &resp,
-                    cx,
-                    &session,
-                    &info,
-                    &comp,
-                    &view,
-                    effective,
-                    &painter,
-                ))
+                .map(cursor::Cursor::System)
+                .or_else(|| {
+                    select_tool::frame(
+                        &mut self.select,
+                        ui,
+                        &resp,
+                        cx,
+                        &session,
+                        &info,
+                        &comp,
+                        &view,
+                        effective,
+                        &painter,
+                    )
+                })
         };
         // `BAE_LOG=bae::viewer::input=debug`: what a press or release in the
         // viewer reached (clicks that select nothing on some systems).
@@ -3023,10 +3093,12 @@ impl Panel for CompositionViewer {
                 makes_shape,
             };
             let shown = pen.as_ref().map_or(effective, |p| p.tool);
-            match select_cursor.or(type_cursor) {
-                Some(icon) => ui.ctx().set_cursor_icon(icon),
-                None => cursor::show(ui, cursor::for_tool(shown, hover)),
-            }
+            cursor::show(
+                ui,
+                select_cursor
+                    .or(type_cursor.map(cursor::Cursor::System))
+                    .unwrap_or_else(|| cursor::for_tool(shown, hover)),
+            );
         }
         if resp.secondary_clicked() {
             self.menu_key = resp
@@ -3101,7 +3173,7 @@ impl Panel for CompositionViewer {
                     );
                 }
                 if resp.dnd_release_payload::<ItemDrag>().is_some() {
-                    item.add_as_layer(cx, &session, DropPlacement::Viewer(Some(at)));
+                    item.add_as_layer(cx, &session, DropPlacement::Viewer(at));
                 }
             }
         }
@@ -3151,7 +3223,8 @@ impl Panel for CompositionViewer {
         {
             reference_axes(&ui.painter_at(area), area, &camera.world);
         }
-        self.banner.ui(ui, cx, &session, area);
+        let high = self.banner.ui(ui, cx, &session, area);
+        (self.missing_text).ui(ui, cx.stage, &comp, area, high);
         crate::tracker::camera::banner(ui, cx, area);
         caps_lock_bar(ui, cx, area);
         crate::presence::follow_bar(ui, cx, area);

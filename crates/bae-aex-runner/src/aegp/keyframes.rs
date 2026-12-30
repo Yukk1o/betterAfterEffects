@@ -197,8 +197,9 @@ unsafe extern "C" fn time(
     }
 }
 
-/// AEGP_GetNewKeyframeValue.
-unsafe extern "C" fn value(
+/// AEGP_GetNewKeyframeValue. (`OLD`: an AEGP_StreamValue, which has a marker in another shape
+/// and all else as AEGP_StreamValue2 has it.)
+unsafe extern "C" fn value<const OLD: bool>(
     _: ae::AEGP_PluginID,
     h: Stream,
     at: Index,
@@ -209,11 +210,13 @@ unsafe extern "C" fn value(
         // SAFETY: the plug-in's out value.
         return match (found, unsafe { out.as_mut() }) {
             (Ok((_, m)), Some(out)) => {
+                let marker = match OLD {
+                    true => super::markers::old_marker(&m).cast(),
+                    false => super::markers::new_marker(m),
+                };
                 *out = ae::AEGP_StreamValue2 {
                     streamH: h,
-                    val: ae::AEGP_StreamVal2 {
-                        markerP: super::markers::new_marker(m),
-                    },
+                    val: ae::AEGP_StreamVal2 { markerP: marker },
                 };
                 ok()
             }
@@ -343,11 +346,23 @@ unsafe extern "C" fn interpolation(
 
 static TABLES: Mutex<Vec<(i32, &'static [Stub; STUB_SLOTS])>> = Mutex::new(Vec::new());
 
-/// The suite at `version`. (The values of versions 1 and 2 have another shape:
-/// those say that they are missing.)
+const _: () = assert!(
+    size_of::<ae::AEGP_StreamValue>() == size_of::<ae::AEGP_StreamValue2>()
+        && std::mem::offset_of!(ae::AEGP_StreamValue, val)
+            == std::mem::offset_of!(ae::AEGP_StreamValue2, val)
+);
+
+/// The suite at `version`.
 pub(super) fn suite(version: i32) -> Option<*const c_void> {
     type E = ae::A_Err;
-    let mut fns = vec![
+    type Value =
+        unsafe extern "C" fn(ae::AEGP_PluginID, Stream, Index, *mut ae::AEGP_StreamValue2) -> E;
+    let value = match version < ae::kAEGPKeyframeSuiteVersion4 as i32 {
+        true => slot!(value::<true>, Value),
+        false => slot!(value::<false>, Value),
+    };
+    let fns = vec![
+        ("AEGP_GetNewKeyframeValue", value),
         (
             "AEGP_GetStreamNumKFs",
             slot!(count, unsafe extern "C" fn(Stream, *mut ae::A_long) -> E),
@@ -386,25 +401,12 @@ pub(super) fn suite(version: i32) -> Option<*const c_void> {
             ),
         ),
     ];
-    if version >= ae::kAEGPKeyframeSuiteVersion3 as i32 {
-        fns.push((
-            "AEGP_GetNewKeyframeValue",
-            slot!(
-                value,
-                unsafe extern "C" fn(
-                    ae::AEGP_PluginID,
-                    Stream,
-                    Index,
-                    *mut ae::AEGP_StreamValue2,
-                ) -> E
-            ),
-        ));
-    }
     by_name(ae::kAEGPKeyframeSuite, version, &fns, &TABLES)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CStr;
     use std::sync::Arc;
 
     use super::super::streams::tests::with_frame;
@@ -443,7 +445,7 @@ mod tests {
                 assert_eq!((t.value, t.scale), (30, 30));
                 assert_ne!(time(h, 2, layer, &mut t), ok());
                 let mut v: ae::AEGP_StreamValue2 = std::mem::zeroed();
-                assert_eq!(value(0, h, 1, &mut v), ok());
+                assert_eq!(value::<false>(0, h, 1, &mut v), ok());
                 assert_eq!(v.val.one_d, 2.0);
                 let (mut a, mut b) = (0, 0);
                 assert_eq!(interpolation(h, 0, &mut a, &mut b), ok());
@@ -479,10 +481,11 @@ mod tests {
             }
             let at = |t, v: [f64; 3]| (Time::from_seconds(t), Keyframe::linear(Value::Vec3(v)));
             let mark = |t| {
-                let marker = bae_aex_host::ipc::Marker {
+                let mut marker = bae_aex_host::ipc::Marker {
                     time: Time::from_seconds(t),
                     ..Default::default()
                 };
+                marker.texts[0] = format!("at {t}");
                 let text = serde_json::to_string(&marker).unwrap();
                 (marker.time, Keyframe::linear(Value::String(text)))
             };
@@ -515,8 +518,16 @@ mod tests {
                 assert_eq!(seconds(marks, 1, layer), 0.8);
                 assert_ne!(time(place, 2, layer, &mut t), ok());
                 let mut v: ae::AEGP_StreamValue2 = std::mem::zeroed();
-                assert_eq!(value(0, place, 1, &mut v), ok());
+                assert_eq!(value::<false>(0, place, 1, &mut v), ok());
                 assert_eq!((v.val.three_d.x, v.val.three_d.y), (60.0, 20.0));
+                // The old versions have a marker as a handle to its texts.
+                assert_eq!(value::<true>(0, marks, 2, &mut v), ok());
+                let old: ae::AEGP_MarkerValH = v.val.markerP.cast();
+                let name = CStr::from_ptr((**old).nameAC.as_ptr());
+                assert_eq!(name.to_str(), Ok("at 1.3"));
+                assert_eq!((**old).chapterAC[0], 0);
+                assert!(super::super::markers::free_old(old));
+                assert!(!super::super::markers::free_old(old));
                 let (mut n, mut eases) = (0, 0);
                 assert_eq!(dimensions::<false>(place, &mut n), ok());
                 assert_eq!(dimensions::<true>(place, &mut eases), ok());

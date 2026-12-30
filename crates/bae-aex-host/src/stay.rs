@@ -24,6 +24,9 @@ pub struct Now {
     pub active_comp: Option<CompInfo>,
     /// Changes whenever the project changes.
     pub stamp: u64,
+    /// Its interface is in Chinese, else in English.
+    #[serde(default)]
+    pub chinese: bool,
 }
 
 /// What a general plug-in asked for when it was started.

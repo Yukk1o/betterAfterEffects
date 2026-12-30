@@ -173,10 +173,7 @@ impl LayerMasks {
                 ..Default::default()
             };
             let shown = pen.as_ref().map_or(tool, |p| p.tool);
-            match select {
-                Some(icon) => ui.ctx().set_cursor_icon(icon),
-                None => cursor::show(ui, cursor::for_tool(shown, hover)),
-            }
+            cursor::show(ui, select.unwrap_or_else(|| cursor::for_tool(shown, hover)));
         }
     }
 

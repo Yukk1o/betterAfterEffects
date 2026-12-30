@@ -23,7 +23,7 @@ mod pinyin;
 pub(crate) mod plugin_ui;
 pub(crate) mod pseudo;
 pub(crate) mod renumber;
-mod warp_grid;
+pub(crate) mod warp_grid;
 
 pub(crate) use plugin_ui::color_picker as plugin_color_picker;
 
@@ -49,6 +49,7 @@ pub const LAST_PRESET: &str = "motion.anim.recent_animation_preset";
 pub const REMOVE_ALL: &str = "motion.effect.remove_all";
 
 pub use crate::catalog::AeEffect;
+pub use browser::{PluggedTool, PluggedTools};
 
 /// Every AE 26 effect of the Effect menu (299 in 22 categories; from the
 /// command catalog).
@@ -184,16 +185,21 @@ pub(crate) fn instance_name(stage: &bae_model::Stage, effect: &bae_model::PrimPa
         .and_then(|v| bae_motion::query::static_value(&v, "match_name"))
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default();
-    let def = global().and_then(|r| r.def(&match_name));
+    named(&match_name, &name)
+}
+
+/// [`instance_name`] of an effect stored as `name`, which may be gone.
+pub(crate) fn named(match_name: &str, name: &str) -> String {
+    let def = global().and_then(|r| r.def(match_name));
     let english = directory()
         .iter()
         .find(|e| e.match_name == match_name)
         .map(|e| e.name.to_owned())
         .or_else(|| def.as_ref().map(|d| d.name.clone()));
     let Some(english) = english else {
-        return name;
+        return name.to_owned();
     };
-    let shown = effect_name(&match_name, def.as_deref());
+    let shown = effect_name(match_name, def.as_deref());
     if name == english {
         return shown;
     }
@@ -202,7 +208,7 @@ pub(crate) fn instance_name(stage: &bae_model::Stage, effect: &bae_model::PrimPa
         .and_then(|r| r.strip_prefix(' '))
     {
         Some(n) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => format!("{shown} {n}"),
-        _ => name,
+        _ => name.to_owned(),
     }
 }
 
@@ -949,6 +955,14 @@ fn menu_effects(
 /// What the Effect menu has below Remove All, in the menu that opens on a layer: a
 /// submenu for each category. Choosing an effect puts it on the selected layers.
 pub(crate) fn layer_menu(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
+    if let Some(name) = choose_effect(ui, cx) {
+        cx.invoke_with(APPLY, json!({"match_name": name}));
+    }
+}
+
+/// The same categories in Effect Controls, where the target can be a locked layer.
+fn choose_effect(ui: &mut egui::Ui, cx: &PanelContext<'_>) -> Option<String> {
+    let mut chosen = None;
     let defs = registries(cx.resources).map(|r| r.defs);
     let plugins = defs.as_deref().map(of_plugins).unwrap_or_default();
     let may = !bae_ui::read_only::ProjectReadOnly::of(cx.resources);
@@ -962,12 +976,13 @@ pub(crate) fn layer_menu(ui: &mut egui::Ui, cx: &mut PanelContext<'_>) {
                 }
                 let button = egui::Button::new(effect.title.as_str());
                 if ui.add_enabled(may && effect.there, button).clicked() {
-                    cx.invoke_with(APPLY, json!({"match_name": effect.match_name}));
+                    chosen = Some(effect.match_name.clone());
                     ui.close();
                 }
             }
         });
     }
+    chosen
 }
 
 /// [`layer_menu`] as lines of a system menu.

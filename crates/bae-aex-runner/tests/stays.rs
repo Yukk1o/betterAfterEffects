@@ -74,6 +74,7 @@ impl Trial {
             front,
             active_comp: None,
             stamp: 1,
+            chinese: false,
         });
     }
 

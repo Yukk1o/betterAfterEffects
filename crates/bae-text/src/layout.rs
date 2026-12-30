@@ -1780,6 +1780,17 @@ fn shape_paragraph(
             names
         })
         .collect();
+    // What a font lacks that counts its weight from 1: its substitutes do not.
+    let mut foreign = Vec::new();
+    for (i, (_, _, face)) in faces.iter().enumerate() {
+        if let FontMatch::Found(face) = face
+            && face.weight_from_one()
+        {
+            let start = range_of(i).start;
+            let lacked = fonts.lacked(face, &display.text[range_of(i)]);
+            foreign.extend(lacked.into_iter().map(|r| start + r.start..start + r.end));
+        }
+    }
     // What is known to be a box in its font is drawn with another one at once.
     let mut lent = Vec::new();
     for (i, (_, style, _)) in faces.iter().enumerate() {
@@ -1958,6 +1969,15 @@ fn shape_paragraph(
                 );
             }
             i = j;
+        }
+        // (On their scale Skia's 2.7, a bold, is the thinnest there is. In After Effects they are
+        // regular, whatever Skia is.)
+        for at in &foreign {
+            let own = [
+                StyleProperty::FontWeight(FontWeight::NORMAL),
+                StyleProperty::FontVariations(parley::FontVariations::List(Vec::new().into())),
+            ];
+            own.into_iter().for_each(|p| builder.push(p, at.clone()));
         }
         for (at, family) in lent {
             let families = vec![

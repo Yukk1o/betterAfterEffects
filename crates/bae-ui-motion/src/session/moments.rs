@@ -167,6 +167,17 @@ impl Session {
 }
 
 impl Moments {
+    /// Comps are at other paths: `now` says where, of one that moved.
+    pub(super) fn follow_items(&mut self, now: impl Fn(&PrimPath) -> Option<PrimPath>) {
+        let at = |path: PrimPath| now(&path).unwrap_or(path);
+        let moved = std::mem::take(&mut self.moved).into_iter();
+        self.moved = moved.map(|(comp, time)| (at(comp), time)).collect();
+        let through = std::mem::take(&mut self.through).into_iter();
+        self.through = through
+            .map(|((outer, inner), layer)| ((at(outer), at(inner)), at(layer)))
+            .collect();
+    }
+
     /// `comp` went to `at`: the others are to follow.
     pub(super) fn moved(&mut self, comp: &PrimPath, at: Time) {
         match self.moved.last_mut() {

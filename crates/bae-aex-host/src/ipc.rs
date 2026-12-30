@@ -49,6 +49,72 @@ pub const RENDER_TIMEOUT: Duration = Duration::from_secs(10);
 /// (`bae_platform::process::cpu_time`): whether it still works on a frame.
 pub type CpuTime = fn(&Helper) -> Option<Duration>;
 
+/// How many plug-ins are being loaded now and do nothing, as far as their CPU time is known
+/// ([`Runner::watch_cpu`]): they wait for something that does not come, and hold up who waits
+/// for them.
+pub fn doing_nothing() -> usize {
+    IDLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static IDLE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether a plug-in that is being loaded does something.
+struct Idle {
+    /// The CPU time it had used, and when.
+    last: (Option<Duration>, std::time::Instant),
+    /// When it last did something.
+    worked: std::time::Instant,
+    /// It is one of [`IDLE`].
+    counts: bool,
+}
+
+impl Idle {
+    /// How often it is looked at.
+    const EVERY: Duration = Duration::from_millis(500);
+    /// One that did nothing for so long is not at work. (Most are loaded in a tenth of that.)
+    const AFTER: Duration = Duration::from_secs(3);
+
+    fn new(cpu: Option<Duration>) -> Self {
+        let now = std::time::Instant::now();
+        Idle {
+            last: (cpu, now),
+            worked: now,
+            counts: false,
+        }
+    }
+
+    /// `cpu`: what it has used by `now`; `waits`: for the user, which is something else.
+    fn look(&mut self, cpu: Option<Duration>, waits: bool, now: std::time::Instant) {
+        let took = now.saturating_duration_since(self.last.1).as_secs_f64();
+        let works = match (self.last.0, cpu) {
+            (Some(before), Some(after)) => {
+                after.saturating_sub(before).as_secs_f64() >= Patience::FRAME.idle_cpu * took
+            }
+            _ => true,
+        };
+        if works || waits {
+            self.worked = now;
+        }
+        self.last = (cpu, now);
+        self.count(now.saturating_duration_since(self.worked) >= Self::AFTER);
+    }
+
+    fn count(&mut self, counts: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        match (std::mem::replace(&mut self.counts, counts), counts) {
+            (false, true) => IDLE.fetch_add(1, Relaxed),
+            (true, false) => IDLE.fetch_sub(1, Relaxed),
+            _ => 0,
+        };
+    }
+}
+
+impl Drop for Idle {
+    fn drop(&mut self) {
+        self.count(false);
+    }
+}
+
 /// How long a frame's reply is waited for. A slow frame is not cut short
 /// while the plug-in works on it; a runner that waits for something that
 /// will not come is stopped.
@@ -283,6 +349,9 @@ pub enum LayerKind {
     Camera,
     /// A light.
     Light,
+    /// A sound, of which BAE sent no facts (with them it is an AV layer, as in AE): the frame
+    /// is not drawn again when it moves, unless the plug-in asks for the layer.
+    Sound,
 }
 
 /// [`LayerInfo::to_world`] of a layer placed as its comp.
@@ -408,6 +477,10 @@ pub struct FrameContext {
     /// The comp at other times the plug-in asked about before ([`PreRendered::moments_at`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moments: Vec<Moment>,
+    /// All that there is of the input (left, top, right, bottom, in its pixels), where the
+    /// frame has only the part of it that is needed. `None`: the frame has all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<[i32; 4]>,
 }
 
 /// The layers of the effect's comp and the masks of its layer at another time.
@@ -465,6 +538,7 @@ impl FrameContext {
             ocio: self.ocio.clone(),
             masks_move: self.masks_move,
             moments: self.moments.clone(),
+            all: self.all,
         }
     }
 }
@@ -2409,12 +2483,7 @@ impl Runner {
             match self.message(until, &mut watch)? {
                 Some(message) => return self.reply(message),
                 None if waits(&self.windows) => {}
-                None => {
-                    return Err(self.stop(format!(
-                        "the plug-in did not answer within {} s and was stopped",
-                        timeout.as_secs()
-                    )));
-                }
+                None => return Err(self.not_answering(timeout)),
             }
         }
     }
@@ -2546,10 +2615,38 @@ impl Runner {
         self.receive_frame()
     }
 
-    /// [`Self::exchange`] for what loads the plug-in, which may wait for the user.
+    /// [`Self::exchange`] for what loads the plug-in, which may wait for the user. One that
+    /// does nothing meanwhile is among [`doing_nothing`].
     fn loads(&mut self, request: &Request) -> Result<Reply, RunnerError> {
         self.send(request)?;
-        self.receive_while(self.load_timeout, crate::windows::Open::any)
+        let timeout = self.load_timeout;
+        let mut until = std::time::Instant::now() + timeout;
+        let mut watch = Watch::default();
+        let mut idle = Idle::new(self.cpu.and_then(|f| f(&self.child)));
+        loop {
+            let look = std::time::Instant::now() + Idle::EVERY;
+            if let Some(message) = self.message(until.min(look), &mut watch)? {
+                return self.reply(message);
+            }
+            let waits = self.windows.any();
+            if std::time::Instant::now() >= until {
+                if !waits {
+                    return Err(self.not_answering(timeout));
+                }
+                until += timeout;
+            }
+            // (Of those that wait for the user BAE knows.)
+            let cpu = self.cpu.and_then(|f| f(&self.child));
+            idle.look(cpu, waits, std::time::Instant::now());
+        }
+    }
+
+    /// Stops the runner, whose plug-in did not answer for `timeout`.
+    fn not_answering(&mut self, timeout: Duration) -> RunnerError {
+        self.stop(format!(
+            "the plug-in did not answer within {} s and was stopped",
+            timeout.as_secs()
+        ))
     }
 
     /// Every effect of a plug-in file.
@@ -3005,6 +3102,42 @@ pub(crate) fn layer_of(id: u32) -> CompLayer {
         nested: None,
         keys: None,
         definitions: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    /// A plug-in counts as doing nothing after three seconds without work, until it works
+    /// again, has a window open for the user, or is done.
+    #[test]
+    fn a_plug_in_that_waits_for_nothing_is_counted() {
+        let mut idle = Idle::new(Some(Duration::ZERO));
+        let begin = idle.worked;
+        let ms = Duration::from_millis;
+        let look = |idle: &mut Idle, at: u64, cpu: Option<u64>, waits| {
+            idle.look(cpu.map(ms), waits, begin + ms(at));
+            idle.counts
+        };
+        // It works, then it stands still.
+        assert!(!look(&mut idle, 500, Some(400), false));
+        assert!(!look(&mut idle, 3000, Some(401), false));
+        assert!(look(&mut idle, 3500, Some(401), false));
+        assert_eq!(doing_nothing(), 1);
+        assert!(look(&mut idle, 9000, Some(402), false));
+        assert!(!look(&mut idle, 9500, Some(700), false));
+        assert_eq!(doing_nothing(), 0);
+        // The user is asked something; then it stands still.
+        assert!(!look(&mut idle, 20_000, Some(700), true));
+        assert!(look(&mut idle, 23_000, Some(700), false));
+        // Of one whose CPU time is not known nothing is said.
+        assert!(!look(&mut idle, 40_000, None, false));
+        assert!(!look(&mut idle, 50_000, None, false));
+        assert!(!look(&mut idle, 50_500, Some(700), false));
+        assert!(look(&mut idle, 60_000, Some(700), false));
+        drop(idle);
+        assert_eq!(doing_nothing(), 0);
     }
 }
 

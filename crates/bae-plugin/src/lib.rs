@@ -32,6 +32,7 @@
 
 #![warn(missing_docs)]
 
+pub mod advice;
 pub mod declarative;
 pub mod diag;
 pub mod effect_def;
@@ -57,7 +58,7 @@ pub use host::{
     Scope,
 };
 pub use manifest::{EffectDecl, ParamDecl, PluginManifest};
-pub use module::{PluginFile, PluginModule, PluginRuntime, load_installed, plugin_dirs};
+pub use module::{PluginFile, PluginModule, PluginRuntime, built_in, load_installed, plugin_dirs};
 pub use native::{NativeConfig, NativeEffect, NativePlugin, Notice, NoticeKind, Notices};
 pub use package::{DirSource, EffectPackage, MemorySource, Package, PackageSource};
 pub use settings::PluginSettings;

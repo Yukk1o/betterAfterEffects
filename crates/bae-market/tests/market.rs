@@ -74,7 +74,7 @@ impl World {
         );
         write(
             "locales/zh-CN.toml",
-            "[plugin]\nname = \"网点\"\n[market]\ntags = [\"印刷\"]\n",
+            "[plugin]\nname = \"网点\"\n[market]\ntags = [\"印刷\"]\n[preset.soft]\nname = \"柔\"\n[automation.go]\nname = \"走\"\n",
         );
         write("soft.baepreset", "{}");
         write("main.js", "export function go() {}");

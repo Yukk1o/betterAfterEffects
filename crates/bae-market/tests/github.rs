@@ -4,6 +4,7 @@ mod server;
 
 use std::fs;
 use std::io::Write as _;
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
@@ -21,6 +22,9 @@ const ID: &str = "com.example.glow";
 struct World {
     root: tempfile::TempDir,
     github: Server,
+    /// Where GitHub has the files themselves. Many reach the one and not the other: nothing comes
+    /// from there, and whoever asks waits.
+    raw: TcpListener,
     market: Market,
     author: Store,
 }
@@ -29,6 +33,8 @@ impl World {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let github = Server::new();
+        let raw = TcpListener::bind("127.0.0.1:0").unwrap();
+        raw.set_nonblocking(true).unwrap();
         let mut dirs = AppDirs::under_root(root.path().join("home"));
         dirs.bundled_plugins = None;
         dirs.create_all().unwrap();
@@ -43,6 +49,7 @@ impl World {
             author: Store::new(&AppDirs::under_root(root.path().join("author"))),
             root,
             github,
+            raw,
         }
     }
 
@@ -94,6 +101,12 @@ impl World {
             zip.start_file(format!("glow-{tag}/{name}"), options)
                 .unwrap();
             zip.write_all(text.as_bytes()).unwrap();
+        }
+        let raw = self.raw.local_addr().unwrap();
+        for (name, _) in files {
+            let url = format!("{repository}/raw/refs/tags/{tag}/{name}");
+            let there = format!("http://{raw}/{repository}/refs/tags/{tag}/{name}");
+            self.github.set(&url, Page::Moved(there));
         }
         let zip = zip.finish().unwrap().into_inner();
         let made = format!("codeload/{repository}/{tag}");
@@ -216,6 +229,15 @@ fn a_release_without_a_package_is_installed_from_its_source() {
     assert!(has("bae-plugin.toml") && has("soft.baepreset") && has("docs/look.png"));
     assert!(!has("build.sh") && !has("tools") && !has(".github"));
 
+    // It was enough that GitHub has the manifest: nobody waited for the file itself.
+    assert!(world.raw.accept().is_err());
+    // What says neither yes nor no is no reason to stop. (For somebody who has none of it yet.)
+    let other = World::new();
+    other.source("someone/shy", "v1.2.0", &files);
+    let manifest = "someone/shy/raw/refs/tags/v1.2.0/bae-plugin.toml";
+    other.github.set(manifest, Page::Says("403 Forbidden"));
+    assert_eq!(other.install("someone/shy"), Ok(Done::Installed));
+
     // No plug-in at the top of the repository.
     world.source(
         "someone/other",
@@ -223,6 +245,11 @@ fn a_release_without_a_package_is_installed_from_its_source() {
         &[("plugin/bae-plugin.toml", &toml)],
     );
     assert_eq!(world.install("someone/other"), Err(Problem::NotAPackage));
+    // That is known before its source is fetched, however large that is.
+    world.source("someone/large", "v1.0.0", &[("README.md", "no plug-in")]);
+    let source = "someone/large/archive/refs/tags/v1.0.0.zip";
+    assert!(world.github.files.lock().unwrap().remove(source).is_some());
+    assert_eq!(world.install("someone/large"), Err(Problem::NotAPackage));
     // The release is called otherwise than the plug-in in it.
     world.source("someone/late", "v1.3.0", &files);
     let tag = Problem::Tag("v1.3.0".into(), "1.2.0".into());
@@ -360,6 +387,9 @@ fn github_still_answers_that_way() {
     for gone in ["cli/no-such-repository", "cli/cli@99.0.0"] {
         assert_eq!(world.find(gone), Err(Problem::NotOnGitHub(gone.into())));
     }
+    let file = |name: &str| format!("https://github.com/cli/cli/raw/refs/tags/v2.0.0/{name}");
+    assert!(!bae_update::fetch::is_missing(&file("README.md")));
+    assert!(bae_update::fetch::is_missing(&file("bae-plugin.toml")));
     // (A small one, for the zip GitHub makes. There is no plug-in in it.)
     assert_eq!(
         world.install("sindresorhus/slash"),

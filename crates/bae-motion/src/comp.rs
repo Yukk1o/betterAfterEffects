@@ -409,7 +409,7 @@ impl Command for SetCompSettings {
     type Output = ();
     const ID: &'static str = "comp.set_settings";
     const TITLE: &'static str = "Composition Settings";
-    const DESCRIPTION: &'static str = "Change a comp's settings (AE Composition Settings, Cmd/Ctrl+K): name, size, pixel aspect ratio, frame rate, resolution, start timecode, duration, background color, motion blur shutter and samples, preserve options, 3D renderer. Resizing moves unparented layers with the anchor (default center) so they keep their place in the frame.";
+    const DESCRIPTION: &'static str = "Change a comp's settings (AE Composition Settings, Cmd/Ctrl+K): name, size, pixel aspect ratio, frame rate, resolution, start timecode, duration (the layers end where they did, as in AE), background color, motion blur shutter and samples, preserve options, 3D renderer. Resizing moves unparented layers with the anchor (default center) so they keep their place in the frame.";
 
     fn run(&self, tx: &mut Transaction<'_>, p: Self::Params) -> Result<(), CommandError> {
         let info = query::comp_info(tx.stage(), &p.comp)
@@ -418,7 +418,7 @@ impl Command for SetCompSettings {
             if name.is_empty() {
                 return Err(fail("the comp name cannot be empty"));
             }
-            set(tx, &p.comp, "name", Value::String(name.to_owned()))?;
+            crate::rename::rename(tx, &p.comp, name)?;
         }
         let width = p.width.unwrap_or(info.width);
         let height = p.height.unwrap_or(info.height);
@@ -476,29 +476,8 @@ impl Command for SetCompSettings {
         if let Some(d) = p.duration
             && d != info.duration
         {
-            if d.0 <= 0 {
-                return Err(fail("duration must be positive"));
-            }
-            set(tx, &p.comp, "duration", Value::Time(d))?;
-            // Keep the work area inside the comp; a full-length one (no
-            // stored duration) follows the new end, like AE.
-            let ws = info.work_area.start;
-            let stored = tx
-                .stage()
-                .prim(&p.comp)
-                .and_then(|v| v.value("work_area_duration"))
-                .and_then(|v| v.as_time());
-            if ws >= d {
-                set(tx, &p.comp, "work_area_start", Value::Time(Time::ZERO))?;
-                set(tx, &p.comp, "work_area_duration", Value::Time(d))?;
-            } else if let Some(wd) = stored
-                && ws + wd > d
-            {
-                set(tx, &p.comp, "work_area_duration", Value::Time(d - ws))?;
-            } else if stored.is_some() && info.work_area.end == info.duration && ws == Time::ZERO {
-                // A work area covering the whole comp keeps covering it.
-                set(tx, &p.comp, "work_area_duration", Value::Time(d))?;
-            }
+            // (With the frame rate it has by now.)
+            crate::comp_length::set_length(tx, &info, d)?;
         }
         if let Some(c) = p.bg_color {
             set(tx, &p.comp, "bg_color", Value::Color(c))?;
@@ -755,6 +734,7 @@ impl Command for TrimCompToWorkArea {
         let layers: Vec<_> = layers
             .map(|l| (l.clone(), query::layer_timing(tx.stage(), &l)))
             .collect();
+        crate::comp_length::keep_ends(tx, &p.comp)?;
         set(tx, &p.comp, "duration", Value::Time(duration))?;
         // AE shifts every layer, locked ones too: the comp's range moves, not what the
         // layers show. What is over an end of the comp then goes (AE 26.2.1). (Of a layer

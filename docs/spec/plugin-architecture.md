@@ -640,7 +640,7 @@ API-compatible versions in trusted scopes (plus the project scope if trusted). S
 1. If the open project's plugin lock (§6.7) names a version and a candidate with the same
    **major** exists, prefer the highest such candidate.
 2. Otherwise pick the highest version; ties are broken by scope: project > user > system
-   > bundled (the most specific scope wins, so a project can ship a fixed copy).
+   > bundled > built in (the most specific scope wins, so a project can ship a fixed copy).
 3. All dependency requirements of active plugins must be satisfied (§6.5); otherwise the
    resolver backtracks to the next-lower candidate, and finally reports a conflict.
 

@@ -9,6 +9,10 @@ use bae_model::PrimPath;
 /// ([`crate::FailedEffect`]).
 pub const TOO_MANY_SHAPES: &str = "too many shapes to be drawn at a time";
 
+/// What a frame says of a layer whose styles are not all in it, as `effect`
+/// ([`crate::FailedEffect`]): there is no graphics card, and Windows' software one is old.
+pub const STYLES_NEED_A_CARD: &str = "without a graphics card only some layer styles are drawn (drop shadow, colour overlay, stroke)";
+
 /// Errors from evaluation, graph building, GPU execution and output.
 ///
 /// `Debug` prints the message (see the impl below), not a field dump.

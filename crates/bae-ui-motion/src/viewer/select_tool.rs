@@ -31,6 +31,7 @@ use super::path_edit::{self, PathDrag, VertexSelection};
 use super::transform::{self, Kind, TransformDrag};
 use crate::render::{self, Affine, View};
 use crate::session::SharedSession;
+use crate::tools::cursor::Cursor;
 use crate::tools::{AxisMode, Tool};
 
 /// What a press landed on.
@@ -131,6 +132,23 @@ impl SelectState {
         if let Some(d) = &mut self.path_drag {
             d.update(p, shift);
         }
+        if let Some(f) = &mut self.free
+            && f.dragging()
+        {
+            f.update(view, pos, shift, command);
+        }
+    }
+
+    /// Points of a mask or shape path are being dragged, or there is the box of Free Transform
+    /// Points.
+    pub(super) fn path_editing(&self) -> bool {
+        self.path_drag.is_some() || self.free.is_some()
+    }
+
+    /// The same, but the box only while it is dragged: open, it stops neither playback nor
+    /// what is cached meanwhile.
+    pub(super) fn path_dragging(&self) -> bool {
+        self.path_drag.is_some() || self.free.as_ref().is_some_and(FreeTransform::dragging)
     }
 
     /// The masks or shape paths a vertex drag or free transform is changing,
@@ -676,7 +694,7 @@ pub(super) fn frame(
     view: &View,
     tool: Tool,
     painter: &Painter,
-) -> Option<CursorIcon> {
+) -> Option<Cursor> {
     if !matches!(tool, Tool::Selection | Tool::Rotation | Tool::PanBehind) {
         state.press = None;
         state.marquee = None;
@@ -1361,7 +1379,15 @@ pub(super) fn frame(
                         },
                     },
                 );
-                state.drag = Some(drag.with_snapping(comp, &layer, anchor, options.snap_features));
+                let lines = super::guides::snap_lines(
+                    stage,
+                    info,
+                    &session.lock().view_options,
+                    &bae_ui::settings::GridGuides::current(cx.resources),
+                );
+                let reach = f64::from(transform::SNAP_DISTANCE / view.scale.max(1e-6));
+                let drag = drag.with_snapping(comp, &layer, anchor, options.snap_features);
+                state.drag = Some(drag.with_lines(lines, reach));
             }
             Press::Layer(layer) => {
                 let layers = {
@@ -1487,20 +1513,15 @@ pub(super) fn frame(
             let mut s = session.lock();
             let time = s.time(&info.path);
             let auto_key = s.auto_key;
-            for e in d
-                .edits
-                .iter()
-                .take(64)
-                .filter(|e| e.now.position != e.start.position)
-            {
-                transform::position_edits(stage, &e.path, e.now.position, &mut |attr, value| {
-                    s.moving_layers.push(crate::DragSample {
-                        path: e.path.clone(),
-                        attr: attr.into(),
-                        value,
-                        time,
-                        auto_key,
-                    });
+            let values = d.values(stage, time).into_iter();
+            let moved = values.filter(|(_, attr, _)| attr.starts_with("transform:position"));
+            for (e, attr, value) in moved.take(64) {
+                s.moving_layers.push(crate::DragSample {
+                    path: e.path.clone(),
+                    attr: attr.into(),
+                    value,
+                    time,
+                    auto_key,
                 });
             }
         }
@@ -1626,8 +1647,10 @@ pub(super) fn frame(
         if let Some(d) = state.drag.take()
             && d.changed()
         {
-            let edits = d.commit(stage, time);
+            let keys = session.lock().selected_keys.clone();
+            let edits = crate::common::with_selected_keys(stage, &keys, d.commit(stage, time));
             if !edits.is_empty() {
+                crate::common::keep_selected(stage, session, &edits);
                 // Timeline ▸ Enable Auto-keyframe: the moved properties get keys.
                 let auto_key = session.lock().auto_key;
                 cx.invoke_with(
@@ -1837,10 +1860,10 @@ pub(super) fn frame(
         && let Some(pos) = hover
     {
         match target(pos, state) {
-            Press::Handle(_, h) => cursor = Some(handle_cursor(h)),
+            Press::Handle(_, h) => cursor = Some(Cursor::System(handle_cursor(h))),
             // AE: Alt over a selected group's box shows the duplicate pointer.
             Press::Group(_) | Press::GroupHandle(..) if alt => {
-                cursor = Some(CursorIcon::Copy);
+                cursor = Some(Cursor::System(CursorIcon::Copy));
             }
             // AE: the layer a click would pick shows its corners (Selection
             // and Rotation tools, not with Alt held).

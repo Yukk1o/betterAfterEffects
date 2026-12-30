@@ -41,7 +41,9 @@ mod transform;
 pub mod wiggle;
 
 pub use bae_model::{Stage, Time, Value};
-pub use bounds::{SourceBounds, SourceRect, SourceText, layer_source_rect, set_source_bounds};
+pub use bounds::{
+    SourceBounds, SourceRect, SourceText, layer_source_rect, set_source_bounds, text_source_rect,
+};
 pub use curve::{Curve, CurveKind, progress};
 pub use effect_params::{
     EffectParams, curve_of, keyed_value, meet_effect, set_effect_params, value_range,
@@ -65,7 +67,7 @@ pub use expr::{
 };
 pub use kept_camera::kept_camera;
 pub use reads::{ExprRead, FrameReads, ReadKind, reads_touched};
-pub use rename::{fix_expressions, follow_renames};
+pub use rename::{expression_fails, fix_expressions, fix_expressions_of_locked_too, follow_rename};
 pub use samples::{
     ImageSamples, LayerPixels, SAMPLE_ROUNDS, SampleKey, SampleRequests, SampleSource,
 };

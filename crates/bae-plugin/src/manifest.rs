@@ -1048,6 +1048,35 @@ fn place(text: &str, key: &str, message: &str) -> Option<usize> {
     }
 }
 
+/// That the manifest in `table` is for another BAE than this one, and whether nothing else in it
+/// is to be read then: it is written for a later plug-in API.
+fn for_another(table: &toml::Table) -> Option<(bool, ManifestError)> {
+    let plugin = table.get("plugin")?.as_table()?;
+    let text = |key: &str| plugin.get(key).and_then(toml::Value::as_str);
+    let here = semver::Version::parse(bae_platform::VERSION).expect("BAE's own version");
+    let needs = text("host")
+        .filter(|text| semver::VersionReq::parse(text).is_ok_and(|needs| !needs.matches(&here)));
+    let api = text("api").and_then(|text| text.parse::<ApiVersion>().ok());
+    let schema = table
+        .get("schema_version")
+        .and_then(toml::Value::as_integer);
+    let later = schema.is_some_and(|n| n > i64::from(SCHEMA_VERSION))
+        || api.is_some_and(|api| {
+            let known = bae_plugin_sdk::HostApiSupport::SDK_DEFAULT.check(api);
+            matches!(known, Err(bae_plugin_sdk::ApiMismatch::HostTooOld { .. }))
+        });
+    if !later && needs.is_none() {
+        return None;
+    }
+    let message = match needs {
+        Some(needs) => format!("it is for BAE {needs}, this is {here}"),
+        None => format!("it is for a newer BAE than {here}"),
+    };
+    let mut problem = Diagnostic::error(MANIFEST_FILE, message);
+    problem.newer = Some(needs.unwrap_or_default().to_owned());
+    Some((later, ManifestError(problem)))
+}
+
 /// Error returned when a manifest is not valid TOML or does not match the schema.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{0}")]
@@ -1070,7 +1099,16 @@ impl PluginManifest {
         // times as much of the executable.)
         let table = toml::from_str::<toml::Table>(text)
             .map_err(|e| error(e.message(), e.span().map(|span| span.start)))?;
+        // (Which BAE it is for comes before everything else: what only a later one knows is no
+        // mistake of its author's.)
+        let other = for_another(&table);
+        if let Some((true, problem)) = other {
+            return Err(problem);
+        }
         table.try_into().map_err(|e: toml::de::Error| {
+            if let Some((_, problem)) = other {
+                return problem;
+            }
             // (All that says where is the end of its text: "in `the.key`".)
             let all = e.to_string();
             let key = (all.trim_end().rsplit_once("\nin `")).map_or("", |(_, key)| key);
@@ -1735,10 +1773,19 @@ impl Validator {
                 expr(self, "output width", w);
                 expr(self, "output height", h);
             }
-            if style == ShaderStyle::Pixel
-                && (roi.whole_input || roi.margin_sources().iter().any(Option::is_some))
-            {
-                self.err("pixel-style effects read only their own pixel; remove the read margins or use style = \"compute\"");
+            if style == ShaderStyle::Pixel {
+                let margins = roi.margin_sources().iter().any(Option::is_some);
+                let remove = match (roi.whole_input, margins) {
+                    (true, true) => Some("whole_input and the read margins"),
+                    (true, false) => Some("whole_input"),
+                    (false, true) => Some("the read margins"),
+                    (false, false) => None,
+                };
+                if let Some(remove) = remove {
+                    self.err(format!(
+                        "pixel-style effects read only their own pixel; remove {remove} or use style = \"compute\""
+                    ));
+                }
             }
         }
         if e.class == EffectClass::Transition && style == ShaderStyle::Pixel {

@@ -873,6 +873,12 @@ pub trait SourceProvider: Send + Sync {
     /// The source for `content`. Providers may cache by `content.hash`.
     fn source(&self, content: &CustomContent) -> Result<Arc<dyn LayerSource>, RenderError>;
 
+    /// The characters of `content` that are missing in its picture, by font (its name and
+    /// they); `None` when the provider cannot tell.
+    fn undrawn(&self, _content: &CustomContent) -> Option<Vec<(String, String)>> {
+        None
+    }
+
     /// The filled outlines of `content` in layer pixels, for 3D extrusion
     /// (AE's Advanced 3D Geometry Options); `None` when the provider has
     /// none. Read-only: drawing does not depend on it.

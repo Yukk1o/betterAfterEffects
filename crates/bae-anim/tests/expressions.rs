@@ -274,6 +274,42 @@ fn engine_expression(engine: &str, source: &str) -> (f64, Option<(String, Option
     (comp.layers[0].transform.rotation.z, error)
 }
 
+/// Projects from before AE's JavaScript engine (16.0) stay on the ExtendScript one, which goes
+/// through conditions and `&&` with `||` from left to right and does without some semicolons. What
+/// AE 26.2.1 says to each; the second number is its JavaScript engine's.
+#[test]
+fn older_projects_read_expressions_as_their_engine_did() {
+    for (source, older, newer) in [
+        ("1 ? 10 : 1 ? 20 : 30", 20.0, Some(10.0)),
+        ("1 ? 10 : 0 ? 20 : 30", 20.0, Some(10.0)),
+        ("0 ? 10 : 1 ? 20 : 0 ? 30 : 40", 30.0, Some(20.0)),
+        ("(1 ? 10 : 0) ? 20 : 30", 20.0, Some(20.0)),
+        ("1 ? 10 : (1 ? 20 : 30)", 10.0, Some(10.0)),
+        ("1 || 0 && 0 ? 5 : 6", 6.0, Some(5.0)),
+        ("1 | 2 & 0", 0.0, Some(1.0)),
+        ("value + 1 || 0 && 0", 0.0, Some(1.0)),
+        ("if (1 || 0 && 0) 5 else 6", 6.0, None),
+        ("if (0) { 5 }; else { 6 }", 6.0, None),
+        ("var r = 1; 1 && r = 5; r", 5.0, None),
+        ("var f = function(){return 4} f()", 4.0, None),
+        ("\"\"\"ab\"\"\".length", 2.0, None),
+        ("var a = 2;\na == 1 ? 3 : a == 2 ? 4 : 5", 4.0, Some(4.0)),
+    ] {
+        assert_eq!(
+            engine_expression("extendscript", source),
+            (older, None),
+            "{source}"
+        );
+        if let Some(newer) = newer {
+            assert_eq!(
+                engine_expression("javascript", source),
+                (newer, None),
+                "{source}"
+            );
+        }
+    }
+}
+
 #[test]
 fn extendscript_projects_reject_later_syntax_as_ae_does() {
     // AE 26.2.1's ExtendScript engine (the JavaScript engine runs them all).
@@ -966,6 +1002,78 @@ fn long_dependency_chains_fit_a_small_stack() {
     on_small_stack(long_dependency_chains_in_both_directions);
 }
 
+/// The same value when a property is asked for by itself (a panel's number, a script's
+/// `value`) as in the frame, and through links that read other times (a rig's follow-through).
+#[test]
+fn long_dependency_chains_are_followed_by_one_property_too() {
+    on_small_stack(|| {
+        let n = 23;
+        let s = stage(|b| {
+            for i in 0..n {
+                let l = b.layer(MAIN, &format!("l{i}"), "null");
+                let (above, earlier) = match i {
+                    0 => ("1".to_owned(), "time * 100".to_owned()),
+                    _ => (
+                        "thisComp.layer(index - 1).rotation + 1".to_owned(),
+                        "thisComp.layer(index - 1).opacity.valueAtTime(time - 0.01)".to_owned(),
+                    ),
+                };
+                b.expr(&l, "transform:rotation", 0.0, &above).expr(
+                    &l,
+                    "transform:opacity",
+                    0.0,
+                    &earlier,
+                );
+            }
+            // A circle longer than the stack: the one that is being worked out is read without
+            // its expression (AE 26.2.1 has 7, 6, 5, 4, 3, 2, 1).
+            for i in 0..7 {
+                let l = b.layer(MAIN, &format!("c{i}"), "null");
+                let next = format!("thisComp.layer('c{}').rotation + 1", (i + 1) % 7);
+                b.expr(&l, "transform:rotation", 0.0, &next);
+            }
+        });
+        let ec = eval(&s, 0.5);
+        assert!(ec.errors.is_empty(), "{:?}", ec.errors);
+        let mut e = Evaluator::new();
+        for i in [0, 3, 4, 5, 11, n - 1] {
+            let l = p(&format!("{MAIN}/layers/l{i}"));
+            // (Each link reads its time to a few hundred thousandths of a second.)
+            for (attr, want, frame) in [
+                (
+                    "transform:rotation",
+                    i as f64 + 1.0,
+                    ec.layers[i].transform.rotation.z,
+                ),
+                (
+                    "transform:opacity",
+                    50.0 - i as f64,
+                    ec.layers[i].transform.opacity,
+                ),
+            ] {
+                assert!(
+                    (frame - want).abs() < 0.05,
+                    "{attr} of {i} in the frame: {frame}"
+                );
+                let alone = e.evaluate_attribute(&s, &l, attr, Time::from_seconds(0.5));
+                let Ok(Value::Float(alone)) = alone else {
+                    panic!("{alone:?}");
+                };
+                assert!(
+                    (alone - want).abs() < 0.05,
+                    "{attr} of {i} by itself: {alone}"
+                );
+            }
+        }
+        for i in 0..7 {
+            assert_eq!(ec.layers[n + i].transform.rotation.z, 7.0 - i as f64);
+        }
+        let in_the_circle = p(&format!("{MAIN}/layers/c3"));
+        let alone = e.evaluate_attribute(&s, &in_the_circle, "transform:rotation", Time::ZERO);
+        assert_eq!(alone, Ok(Value::Float(7.0)));
+    });
+}
+
 #[test]
 fn runaway_recursion_is_an_error_not_a_crash() {
     on_small_stack(|| {
@@ -1639,6 +1747,51 @@ fn path_property_methods_and_create_path() {
     let shifted = &l.masks[1].shape;
     assert_eq!(shifted.vertices[0], [110.0, 100.0]);
     assert!(!shifted.closed);
+}
+
+/// Another layer's mask path in an expression: it is as far from the middle of a solid, or
+/// the origin of a text, as it is there; what `points()` gives is put where it says
+/// (AE 26.2.1, a solid as large as the comp and one of 200 by 100).
+#[test]
+fn a_path_from_another_layer_goes_by_the_middle() {
+    let s = stage(|b| {
+        let path = |b: &mut B<'_, '_>, layer: &str, source: Option<&str>| {
+            let mask = format!("{layer}/masks/m1");
+            b.prim(&format!("{layer}/masks"), PrimType::FOLDER)
+                .prim(&mask, PrimType::MASK)
+                .set(&mask, "name", "Mask 1");
+            match source {
+                Some(source) => b.expr(&mask, "path", rect_path(), source),
+                None => b.set(&mask, "path", rect_path()),
+            };
+        };
+        let solid = b.layer(MAIN, "Solid", "solid");
+        path(b, &solid, None);
+        let text = b.layer(MAIN, "Text", "text");
+        path(b, &text, None);
+        let of = |from: &str| format!(r#"thisComp.layer("{from}").mask(1).maskPath"#);
+        for (to, kind) in [("T", "text"), ("S", "solid")] {
+            for from in ["Solid", "Text"] {
+                let layer = b.layer(MAIN, &format!("{to}_of_{from}"), kind);
+                path(b, &layer, Some(&of(from)));
+            }
+        }
+        let layer = b.layer(MAIN, "points", "text");
+        let points = format!("createPath({}.points(), [], [], true)", of("Solid"));
+        path(b, &layer, Some(&points));
+    });
+    let ec = eval(&s, 0.0);
+    assert!(ec.errors.is_empty(), "{:?}", ec.errors);
+    let first = |name: &str| {
+        let layer = ec.layers.iter().find(|l| &*l.name == name).unwrap();
+        layer.masks[0].shape.vertices[0]
+    };
+    let (w, h) = (f64::from(ec.width) / 2.0, f64::from(ec.height) / 2.0);
+    assert_eq!(first("T_of_Solid"), [100.0 - w, 100.0 - h]);
+    assert_eq!(first("T_of_Text"), [100.0, 100.0]);
+    assert_eq!(first("S_of_Solid"), [100.0, 100.0]);
+    assert_eq!(first("S_of_Text"), [100.0 + w, 100.0 + h]);
+    assert_eq!(first("points"), [100.0, 100.0]);
 }
 
 /// Shape layer contents: content(name / index) down to a path, a fill and the

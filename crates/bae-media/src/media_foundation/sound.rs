@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::Media::MediaFoundation::*;
 
+use super::edits::packet;
 use super::platform::Platform;
 use crate::system_sound::{Block, SBR_DELAY, aac_stream_lead};
 use crate::{AudioInfo, MediaError};
@@ -121,28 +122,6 @@ fn after_the_picture(platform: &Platform, path: &Path) -> Option<i64> {
     let reader = platform
         .open_reader(path, &platform.attributes().ok()?)
         .ok()?;
-    let first = |stream: u32| {
-        loop {
-            let (mut flags, mut time, mut sample) = (0, 0, None);
-            // SAFETY: valid out parameters.
-            unsafe {
-                let out = (
-                    Some(&raw mut flags),
-                    Some(&raw mut time),
-                    Some(&raw mut sample),
-                );
-                reader
-                    .ReadSample(stream, 0, None, out.0, out.1, out.2)
-                    .ok()?;
-            }
-            if sample.is_some() {
-                return Some(time);
-            }
-            if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0) as u32 != 0 {
-                return None;
-            }
-        }
-    };
     // SAFETY: the reader keeps what it is given.
     unsafe {
         let every = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
@@ -150,8 +129,8 @@ fn after_the_picture(platform: &Platform, path: &Path) -> Option<i64> {
         reader.SetStreamSelection(VIDEO, true).ok()?;
         reader.SetStreamSelection(AUDIO, true).ok()?;
     }
-    let picture = first(VIDEO)?;
-    Some(first(AUDIO)? - picture)
+    let (picture, _) = packet(&reader, VIDEO)?;
+    Some(packet(&reader, AUDIO)?.0 - picture)
 }
 
 impl Decoder {

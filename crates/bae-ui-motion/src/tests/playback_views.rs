@@ -2,6 +2,7 @@
 //! and other comps: there again when it is shown again (AE 26.2), never out
 //! of date, and the first to go when memory is short.
 
+use crate::display_color::testing::stay_as_in;
 use crate::playback::PlaybackPreview;
 use bae_gpu::viewport::ViewportTextureRegistry;
 use bae_model::{FrameRate, PrimPath, TimeRange, Value};
@@ -544,6 +545,7 @@ fn memory_goes_back_while_the_interface_rests() {
     let Some(mut v) = Viewer::new() else {
         return;
     };
+    let _colors = stay_as_in(&v.h.stage);
     let (a, _) = v.comp("A", [1., 0., 0., 1.]);
     let (b, _) = v.comp("B", [0., 1., 0., 1.]);
     v.fill((&b, 1));
@@ -571,6 +573,7 @@ fn a_short_look_at_another_program_costs_no_frame() {
     let Some(mut v) = Viewer::new() else {
         return;
     };
+    let _colors = stay_as_in(&v.h.stage);
     let (a, _) = v.comp("A", [1., 0., 0., 1.]);
     let (b, _) = v.comp("B", [0., 1., 0., 1.]);
     v.fill((&b, 1));

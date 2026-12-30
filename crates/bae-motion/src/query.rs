@@ -4,7 +4,7 @@
 //!
 //! Nothing here writes to the stage.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use bae_anim::LayerTiming;
 use bae_model::schema::attr_def;
@@ -61,6 +61,12 @@ impl CompInfo {
     pub fn playhead_time(&self, time: Time) -> Time {
         let last = (self.duration - self.frame_duration()).max(Time::ZERO);
         self.frame_rate.snap(time.clamp(Time::ZERO, last))
+    }
+
+    /// The frame a keyframe at `time` is edited at: the nearest.
+    pub fn nearest_frame(&self, time: Time) -> Time {
+        let half = Time(self.frame_duration().0 / 2);
+        self.frame_rate.snap(time.saturating_add(half))
     }
 
     /// Number of frames in the comp.
@@ -494,6 +500,29 @@ pub fn to_comp_time(stage: &Stage, path: &PrimPath, key_time: Time) -> Time {
     key_timing(stage, path).comp_time(key_time)
 }
 
+/// The keyframe among `keys` of `path` that the window takes to be at keyframe time
+/// `at`: the one there, else the nearest less than half a frame of the comp away
+/// (AE 26.2.1). A preset of another frame rate and a layer moved by less than a frame
+/// have keyframes between two frames.
+pub fn key_near<T>(
+    stage: &Stage,
+    path: &PrimPath,
+    keys: &BTreeMap<Time, T>,
+    at: Time,
+) -> Option<Time> {
+    if keys.contains_key(&at) {
+        return Some(at);
+    }
+    let frame = comp_info(stage, &owning_comp(stage, path)?)?.frame_duration();
+    // In the layer's own time.
+    let speed = 100.0 / key_timing(stage, path).stretch_percent().abs();
+    let away = |t: &Time| (t.0 as i128 - at.0 as i128).abs();
+    let near = [keys.range(..at).next_back(), keys.range(at..).next()];
+    let near = near.into_iter().flatten().map(|(t, _)| *t);
+    near.min_by_key(away)
+        .filter(|t| away(t) as f64 * 2.0 < frame.0 as f64 * speed)
+}
+
 /// Layer kind token (`kind` attribute).
 pub fn layer_kind(stage: &Stage, layer: &PrimPath) -> Option<String> {
     let view = stage.prim(layer)?;
@@ -533,9 +562,11 @@ pub fn unique_child_name(stage: &Stage, parent: &PrimPath, base: &str) -> String
     free_child_name(stage, parent, &own_name(stage, base))
 }
 
-/// What [`unique_child_name`] starts from.
+/// What [`unique_child_name`] starts from: not all of a long name (a text layer goes by its
+/// text), which each path below it and each reference to it would repeat.
 pub(crate) fn own_name(stage: &Stage, base: &str) -> String {
-    let base = sanitize_name(base);
+    const CHARACTERS: usize = 64;
+    let base: String = sanitize_name(base).chars().take(CHARACTERS).collect();
     match stage.name_tag() {
         Some(tag) => format!("{base}_{tag}"),
         None => base,

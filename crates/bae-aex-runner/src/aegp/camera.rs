@@ -550,6 +550,33 @@ mod tests {
         }
     }
 
+    /// A plug-in that takes hold of a sound may go by where it is: it gets all BAE knows of the
+    /// layers, and its frame is drawn again when one is moved.
+    #[test]
+    fn a_plug_in_that_takes_a_sound_asks_about_the_layers() {
+        let mut layers = comp(true);
+        for l in &mut layers {
+            l.facts = None;
+            l.kind = LayerKind::Av;
+        }
+        layers[0].kind = LayerKind::Sound;
+        let mut pixels = [0u8; 64];
+        let mut input = World {
+            width: 4,
+            height: 4,
+            depth: Depth::Eight,
+            origin: [0, 0],
+            pixels: &mut pixels,
+        };
+        Call::running_frame(when(), &mut input, &mut [], &layers, true, |call| {
+            let frame = call.frame.as_mut().unwrap();
+            assert!(frame.layer_handle(1).is_some());
+            assert_eq!(frame.layers_wanted, None);
+            assert!(frame.layer_handle(5).is_some());
+            assert_eq!(frame.layers_wanted, Some(LayerDetail::Facts));
+        });
+    }
+
     /// The effect sees the comp's camera layer, or AE's default camera
     /// (50 mm on 36 mm film) when it is off.
     #[test]

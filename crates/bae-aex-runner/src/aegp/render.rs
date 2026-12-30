@@ -491,7 +491,7 @@ unsafe fn world_ref<'a>(world: ae::AEGP_WorldH) -> Option<&'a ae::PF_EffectWorld
     unsafe { world.cast::<ae::PF_EffectWorld>().as_ref() }
 }
 
-/// AEGP_New (worlds).
+/// AEGP_New (worlds): of 8 bits when the type is none (AE 26.2.1).
 unsafe extern "C" fn new_world(
     _: ae::AEGP_PluginID,
     ty: ae::AEGP_WorldType,
@@ -500,9 +500,10 @@ unsafe extern "C" fn new_world(
     world: *mut ae::AEGP_WorldH,
 ) -> ae::A_Err {
     // SAFETY: `world` is the plug-in's out value.
-    let (Some(format), Some(out)) = (format_of(ty), unsafe { fresh(world) }) else {
+    let Some(out) = (unsafe { fresh(world) }) else {
         return bad();
     };
+    let format = format_of(ty).unwrap_or(ARGB32);
     let mut w = Box::new(
         // SAFETY: all-zero is a valid PF_EffectWorld.
         unsafe { std::mem::zeroed::<ae::PF_EffectWorld>() },
@@ -737,13 +738,13 @@ type RenderComp = unsafe extern "C" fn(
 ) -> ae::A_Err;
 type Checkin = unsafe extern "C" fn(ae::AEGP_FrameReceiptH) -> ae::A_Err;
 type ReceiptWorld = unsafe extern "C" fn(ae::AEGP_FrameReceiptH, *mut ae::AEGP_WorldH) -> ae::A_Err;
+type Stamp = unsafe extern "C" fn(*mut ae::AEGP_TimeStamp) -> ae::A_Err;
+type Guid = unsafe extern "C" fn(ae::AEGP_FrameReceiptH, *mut ae::AEGP_MemHandle) -> ae::A_Err;
 type Region = unsafe extern "C" fn(ae::AEGP_FrameReceiptH, *mut ae::A_LRect) -> ae::A_Err;
 
 /// The Render suite from version 4 (AEGP_RenderSuite4) on: version 5 put
 /// the asynchronous render and its cancel after RenderAndCheckoutLayerFrame.
 fn render_table(async_slots: usize) -> [Stub; STUB_SLOTS] {
-    type Stamp = unsafe extern "C" fn(*mut ae::AEGP_TimeStamp) -> ae::A_Err;
-    type Guid = unsafe extern "C" fn(ae::AEGP_FrameReceiptH, *mut ae::AEGP_MemHandle) -> ae::A_Err;
     table(
         stubs_of(ae::kAEGPRenderSuite),
         &[
@@ -777,6 +778,30 @@ fn render_table(async_slots: usize) -> [Stub; STUB_SLOTS] {
     )
 }
 
+/// The Render suite up to version 3: frames of comps alone. (The time a project is at came with
+/// version 2, the ids of frames with version 3.)
+fn old_render_table(version: u32) -> [Stub; STUB_SLOTS] {
+    let mut slots = vec![
+        (0, slot!(super::comp_frame::render, RenderComp)),
+        (1, slot!(checkin, Checkin)),
+        (2, slot!(receipt_world, ReceiptWorld)),
+        (3, slot!(rendered_region, Region)),
+    ];
+    if version >= 2 {
+        slots.push((6, slot!(super::script::current_timestamp, Stamp)));
+    }
+    if version >= 3 {
+        slots.push((10, slot!(receipt_guid, Guid)));
+    }
+    table(stubs_of(ae::kAEGPRenderSuite), &slots)
+}
+
+pub(super) static RENDER_SUITE1: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
+    std::sync::LazyLock::new(|| old_render_table(1));
+pub(super) static RENDER_SUITE2: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
+    std::sync::LazyLock::new(|| old_render_table(2));
+pub(super) static RENDER_SUITE3: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
+    std::sync::LazyLock::new(|| old_render_table(3));
 pub(super) static RENDER_SUITE4: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
     std::sync::LazyLock::new(|| render_table(0));
 pub(super) static RENDER_SUITE5: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
@@ -815,7 +840,8 @@ type FastBlur = unsafe extern "C" fn(
 ) -> ae::A_Err;
 type FillOut = unsafe extern "C" fn(ae::AEGP_WorldH, *mut ae::PF_EffectWorld) -> ae::A_Err;
 
-/// The World suite: version 3 added GetBaseAddr32 after GetBaseAddr16.
+/// The World suite: version 2 added the platform worlds, version 3 GetBaseAddr32 after
+/// GetBaseAddr16.
 fn world_table(version: u32) -> [Stub; STUB_SLOTS] {
     let float = usize::from(version >= 3);
     let mut slots = vec![
@@ -832,17 +858,21 @@ fn world_table(version: u32) -> [Stub; STUB_SLOTS] {
     if float == 1 {
         slots.push((7, slot!(base_addr::<ARGB128>, BaseAddr)));
     }
-    slots.extend([
-        (9 + float, slot!(new_platform_world, NewPlatformWorld)),
-        (
-            10 + float,
-            slot!(dispose_platform_world, DisposePlatformWorld),
-        ),
-        (11 + float, slot!(reference, Reference)),
-    ]);
+    if version >= 2 {
+        slots.extend([
+            (9 + float, slot!(new_platform_world, NewPlatformWorld)),
+            (
+                10 + float,
+                slot!(dispose_platform_world, DisposePlatformWorld),
+            ),
+            (11 + float, slot!(reference, Reference)),
+        ]);
+    }
     table(stubs_of(ae::kAEGPWorldSuite), &slots)
 }
 
+pub(super) static WORLD_SUITE1: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
+    std::sync::LazyLock::new(|| world_table(1));
 pub(super) static WORLD_SUITE2: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
     std::sync::LazyLock::new(|| world_table(2));
 pub(super) static WORLD_SUITE3: std::sync::LazyLock<[Stub; STUB_SLOTS]> =

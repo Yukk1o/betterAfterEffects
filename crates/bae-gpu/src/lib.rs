@@ -35,6 +35,7 @@ mod memory;
 mod module;
 pub mod native;
 mod pace;
+pub mod software_card;
 mod stopped;
 pub mod surface;
 pub mod testing;

@@ -1,8 +1,9 @@
-"""Generate the movies of tests/uneven_movies.rs, whose pictures are not evenly spaced (FFmpeg CLI).
+"""Generate the movies of tests/uneven_movies.rs and tests/edited_movies.rs; of the first, whose pictures are not evenly spaced (FFmpeg CLI).
 
 Picture k shows k in binary: eight fields side by side, the first one is the highest bit, light for a
 one; below the middle the other way round. `times.txt` has what ffprobe says of each file: when each
-picture comes, in 90000ths of a second from the first one.
+picture comes, in 90000ths of a second from the first one (of those cut without encoding: from the
+first one that is shown; what comes before 0 is cut away: still in the file, or not even that).
 """
 
 from pathlib import Path
@@ -140,12 +141,53 @@ def make(name, times, last, options):
     return path
 
 
-def told(path):
-    """The times of the pictures as ffprobe has them, from the first one on."""
+def told(path, cut=False):
+    """The times of the pictures as ffprobe has them, from the first one on; if `cut` from the first one shown."""
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts", "-of", "csv=p=0", str(path)],
                          check=True, capture_output=True, text=True).stdout
     times = sorted(int(line.strip(",")) for line in out.split())
-    return " ".join([path.name, *(str(time - times[0]) for time in times)])
+    return " ".join([path.name, *(str(time - (0 if cut else times[0])) for time in times)])
+
+
+def cut(name, source, count, at):
+    """`source`, of `count` pictures, from the picture `at` on, as it is encoded: from the keyframe before that on, and an edit hides the start."""
+    path = OUT / f"{name}.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(at / 30), "-i", str(source), "-an", "-c", "copy", "-video_track_timescale", str(SECOND),
+                    "-fflags", "+bitexact", str(path)], check=True)
+    name, *times = told(path, True).split()
+    gone = [str(int(times[0]) - 3000 * i) for i in range(count - len(times), 0, -1)]
+    return " ".join([name, *gone, *times])
+
+
+def hide(name, source, count, at):
+    """`source`, whose `count` pictures come as they are encoded, from the picture `at` on: all of it is still there, only the edit
+    is changed (as QuickTime trims)."""
+    data = bytearray(source.read_bytes())
+    left = (count - at) * 1000 // 30
+    edit = data.index(b"elst") + 12
+    assert struct.unpack_from(">II", data, edit)[1] == 0
+    struct.pack_into(">II", data, edit, left, at * 3000)
+    struct.pack_into(">I", data, data.index(b"tkhd") + 24, left)
+    struct.pack_into(">I", data, data.index(b"mvhd") + 20, left)
+    path = OUT / f"{name}.mp4"
+    path.write_bytes(data)
+    return " ".join([path.name, *(str(3000 * (i - at)) for i in range(count))])
+
+
+def clicks():
+    """tests/edited_movies.rs: 100 pictures, 25 a second, and with every tenth a click; whole, and cut at the picture 25."""
+    sound = bytearray(2 * 48000 * 4)
+    for k in range(0, 100, 10):
+        for i in range(480):
+            struct.pack_into("<h", sound, 2 * (k * 1920 + i), 24000 if i // 24 % 2 else -24000)
+    whole, part = OUT.parent / "clicks.mp4", OUT.parent / "clicks-cut.mp4"
+    raw = OUT.parent / "clicks.raw"
+    raw.write_bytes(sound)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{WIDTH}x{HEIGHT}", "-r", "25", "-i", "-", "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", str(raw),
+                    "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "14", "-bf", "2", "-g", "10", "-x264-params", "scenecut=0", "-threads", "1", "-c:a", "aac", "-b:a", "64k",
+                    "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact", str(whole)], input=b"".join(picture(k) for k in range(100)), check=True)
+    raw.unlink()
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", "1", "-i", str(whole), "-c", "copy", "-fflags", "+bitexact", str(part)], check=True)
 
 
 def main():
@@ -158,7 +200,13 @@ def main():
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-itsoffset", "0.5", "-i", str(OUT / "gap-b.mp4"), "-f", "lavfi", "-t", "2.8", "-i", "anullsrc=r=48000:cl=mono",
                     "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "16k", "-video_track_timescale", str(SECOND), "-fflags", "+bitexact", str(late)], check=True)
     lines.append(told(late))
+    # Cut without encoding: a little behind a keyframe, and by the edit alone.
+    lines.append(cut("cut", OUT / "plain.mp4", 40, 25))
+    long = make("long", even(60, 3000), None, ["-bf", "0", "-g", "10"])
+    lines.append(hide("cut-plain", long, 60, 27))
+    long.unlink()
     (OUT / "times.txt").write_text("\n".join(lines) + "\n")
+    clicks()
 
 
 main()

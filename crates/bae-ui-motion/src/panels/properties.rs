@@ -425,7 +425,8 @@ impl PropertiesPanel {
                 common::goto(ui, left + PROP_STOPWATCH);
                 let mut on = spec.is_animated();
                 if widgets::stopwatch_for(ui, &mut on, label).clicked() {
-                    common::set_stopwatches(cx, targets, attr, !spec.is_animated(), now);
+                    let props = targets.iter().map(|p| (p, attr));
+                    common::set_stopwatches(cx, props, !spec.is_animated(), now);
                 }
                 common::goto(ui, left + PROP_NAME);
                 name(ui, label, left + PROP_LINK - 4.0, cx, first, attr);
@@ -874,7 +875,8 @@ fn path_row(ui: &mut Ui, cx: &mut PanelContext<'_>, targets: &[PrimPath], now: T
             common::goto(ui, left + PROP_STOPWATCH);
             let mut on = animated;
             if widgets::stopwatch_for(ui, &mut on, label).clicked() {
-                common::set_stopwatches(cx, targets, "path", !animated, now);
+                let props = targets.iter().map(|p| (p, "path"));
+                common::set_stopwatches(cx, props, !animated, now);
             }
             common::goto(ui, left + PROP_NAME);
             name(ui, label, left + PROP_VALUE - 4.0, cx, &targets[0], "path");

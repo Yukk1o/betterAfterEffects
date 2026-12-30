@@ -2245,16 +2245,18 @@ pub(crate) fn render_job(
 }
 
 /// What an export says under its item when it is done: frames that lack an
-/// effect or show colour bars for footage that could not be read (not a
-/// clean render), and a movie that is VBR where CBR was asked for.
+/// effect, show colour bars for footage that could not be read or lack characters
+/// of a text (not a clean render), and a movie that is VBR where CBR was asked for.
 fn report_warnings(stage: &Stage, report: &bae_render::ExportReport) -> Vec<String> {
     let effects = report.failed_effects.iter();
     let footage = report.failed_footage.iter();
     let short = report.short_effects.iter();
+    let text = report.undrawn_text.iter();
     effects
         .map(|f| failed_effect(stage, f))
         .chain(footage.map(|f| failed_footage(stage, f)))
         .chain(short.map(|e| short_effect(stage, e)))
+        .chain(text.map(|t| undrawn_text(stage, t)))
         .chain(
             report
                 .no_constant_bit_rate
@@ -2293,12 +2295,24 @@ fn missing_font(stage: &Stage, font: &bae_package::FontUse) -> String {
         .replace("{layers}", &layers.join(", "))
 }
 
+/// The warning for characters that are missing in the picture of a text layer.
+pub(crate) fn undrawn_text(stage: &Stage, text: &bae_render::UndrawnText) -> String {
+    let layer = bae_motion::query::display_name_of(stage, &text.layer);
+    tr(TEXT_UNDRAWN)
+        .replace("{characters}", &text.characters)
+        .replace("{font}", &text.font)
+        .replace("{layer}", &layer)
+}
+
+const TEXT_UNDRAWN: &str = "“{characters}” is missing in the picture: the font “{font}” has no outlines for it (layer {layer})";
 const FONT_MISSING: &str =
     "The font “{font}” is not on this computer: another one was drawn (layer {layers})";
 const BARS_MISSING: &str =
     "The file of “{file}” is missing: colour bars were rendered (layer {layers}, frames {frames})";
 const BARS_UNREADABLE: &str = "“{file}” could not be read: colour bars were rendered (layer {layers}, frames {frames}): {why}";
 
+const STYLES_LACK: &str =
+    "No graphics card: some styles of layer “{layer}” are missing in frames {frames}";
 const WITHOUT_OWN_BLUR: &str = "Effect “{effect}” was drawn without the motion blur it makes itself (frames {frames}): the plug-in stopped when it drew it. How the layer moves is blurred as before";
 
 /// The warning for an effect left out of frames.
@@ -2311,6 +2325,13 @@ fn failed_effect(stage: &Stage, failed: &bae_render::FailedEffect) -> String {
         )
         .replace("{layer}", layer.as_deref().unwrap_or(&failed.effect))
         .replace("{frames}", &bae_render::frame_spans(&failed.frames));
+    }
+    if failed.message == bae_render::STYLES_NEED_A_CARD {
+        let layer = PrimPath::new(&failed.effect);
+        let layer = layer.map(|l| bae_motion::query::display_name_of(stage, &l));
+        return tr(STYLES_LACK)
+            .replace("{layer}", layer.as_deref().unwrap_or(&failed.effect))
+            .replace("{frames}", &bae_render::frame_spans(&failed.frames));
     }
     let Some(memory) = bae_aex::effect::memory_taken(&failed.message) else {
         return failed.warning();
@@ -2624,8 +2645,29 @@ impl RenderQueue {
     }
 }
 
-/// Render: as AE, asks first when files would be written over.
+/// Render: asks first where layer styles would be missing, and then as [`render_over`].
 pub(crate) fn render(cx: &PanelContext<'_>) {
+    let lacking = {
+        let queue = shared(cx.resources);
+        let mut queue = queue.lock();
+        if queue.running {
+            return;
+        }
+        queue.follow(cx.stage);
+        let waiting = |i: &&QueueItem| i.status == ItemStatus::Queued && i.render;
+        let comps = queue.items.iter().filter(waiting).map(|i| &i.comp);
+        let layers = comps.flat_map(|comp| crate::styles_lacking::layers(cx.stage, comp));
+        layers.collect::<std::collections::HashSet<_>>().len()
+    };
+    if lacking > 0 {
+        crate::dialogs::styles_lacking::ask(cx, lacking);
+    } else {
+        render_over(cx);
+    }
+}
+
+/// Renders: as AE, asks first when files would be written over.
+pub(crate) fn render_over(cx: &PanelContext<'_>) {
     let existing = {
         let queue = shared(cx.resources);
         let mut queue = queue.lock();
@@ -4221,6 +4263,10 @@ pub(crate) const ZH: &[(&str, &str)] = &[
         FONT_MISSING,
         "这台电脑没有字体“{font}”，用别的字体画的（图层 {layers}）",
     ),
+    (
+        TEXT_UNDRAWN,
+        "“{characters}”画不出来：字体“{font}”里没有它的轮廓（图层 {layer}）",
+    ),
     ("Duplicate (Render Item)", "复制"),
     ("Duplicate With File Name", "与文件名一起复制"),
     ("Remove Output Module", "移除输出模块"),
@@ -4319,6 +4365,10 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     (
         "Effect “{effect}” used {used} of the {asked} pictures its settings ask for (frames {frames}): GPU memory has no room for more",
         "效果“{effect}”需要 {asked} 幅画面，显存放不下，只用了 {used} 幅（第 {frames} 帧）",
+    ),
+    (
+        STYLES_LACK,
+        "没有显卡：图层“{layer}”的部分样式画不出来，第 {frames} 帧里没有",
     ),
     (
         "Layer “{layer}” has too many shapes to be drawn. It is missing in frames {frames}",
@@ -4644,6 +4694,29 @@ mod tests {
             chinese.map(|(_, zh)| *zh),
             Some("这台电脑的编码器没有固定码率，已按 VBR 导出")
         );
+    }
+
+    /// Characters no picture has are named with their layer and font, in the UI language.
+    #[test]
+    fn missing_characters_are_told_under_the_item() {
+        let stage = Project::new().stage;
+        let report = bae_render::ExportReport {
+            undrawn_text: vec![bae_render::UndrawnText {
+                layer: PrimPath::new("/comps/a/layers/Title").unwrap(),
+                font: "SomeFont".into(),
+                characters: "宋体".into(),
+            }],
+            ..Default::default()
+        };
+        let said = report_warnings(&stage, &report);
+        assert_eq!(said.len(), 1);
+        for part in ["宋体", "SomeFont", "Title"] {
+            assert!(said[0].contains(part), "{said:?}");
+        }
+        let (en, zh) = ZH.iter().find(|(en, _)| *en == TEXT_UNDRAWN).unwrap();
+        for key in ["{characters}", "{font}", "{layer}"] {
+            assert!(en.contains(key) && zh.contains(key));
+        }
     }
 
     /// Bitrate Encoding is part of an output module template; templates

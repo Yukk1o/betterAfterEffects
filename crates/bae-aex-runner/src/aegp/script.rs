@@ -367,7 +367,7 @@ pub(super) static MEMORY_SUITE1: std::sync::LazyLock<[Stub; STUB_SLOTS]> =
 
 /// `text` as a NUL-terminated memory handle (UTF-8, or the system's code
 /// page when `platform`).
-fn text_handle(text: &str, platform: bool) -> ae::AEGP_MemHandle {
+pub(super) fn text_handle(text: &str, platform: bool) -> ae::AEGP_MemHandle {
     let mut bytes = if platform {
         crate::host::to_platform_text(text)
     } else {
@@ -509,12 +509,16 @@ pub(super) fn item_id(item: ae::AEGP_ItemH) -> Option<u32> {
     }
 }
 
-/// Runs `source` in BAE as the idle hooks' scripts run (`None` outside
-/// idle time).
+/// `bae_extendscript::OWN`: a script of BAE's own, not one of a plug-in's.
+const OWN: &str = "/*BAE*/";
+
+/// Runs `source`, one of BAE's own, as the idle hooks' scripts run (`None` outside idle time).
+/// After Effects reads conditions without parentheses from left to right, and so do plug-ins'
+/// scripts here ([`execute_script`]); this one is read by the standard.
 pub(super) fn run_script(source: &str) -> Option<Result<String, String>> {
     let script = SCRIPT.with(|s| *s.borrow())?;
     // SAFETY: set for the duration of what runs, on this thread.
-    Some(unsafe { (*script)(source) })
+    Some(unsafe { (*script)(&format!("{OWN}{source}")) })
 }
 
 /// AEGP_GetCurrentTimestamp: changes when the project does (for a frame: the

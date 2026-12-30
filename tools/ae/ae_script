@@ -125,7 +125,10 @@ def main():
             os.makedirs(os.path.join(home, "Documents"))
             open(os.path.join(home, "Documents", "ae_force_english.txt"), "w").close()
         if asked.plug_ins:
-            shutil.copytree(asked.plug_ins, os.path.join(home, PLUG_INS), symlinks=True)
+            there = os.path.join(home, PLUG_INS)
+            os.makedirs(os.path.dirname(there))
+            # (Python's own copy of an alias is none any more: Finder's mark is an extended attribute.)
+            subprocess.run(["cp", "-Rp", os.path.abspath(asked.plug_ins), there], check=True)
         with open(os.path.join(home, "core.log"), "w") as log:
             run = subprocess.Popen([CORE, "-noui"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                    start_new_session=True, env={**os.environ, "CFFIXED_USER_HOME": home})

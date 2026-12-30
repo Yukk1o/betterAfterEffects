@@ -59,6 +59,7 @@ pub(crate) const SELECT_SHAPE: &str = "Select shapes in the layer's contents fir
 pub(crate) const SELECT_GROUP: &str = "Select a shape group first.";
 pub(crate) const SELECT_VERTEX: &str = "Select one vertex of a path first.";
 pub(crate) const NOT_ANIMATED: &str = "The selected properties cannot have keyframes.";
+pub(crate) const NOT_KEYED: &str = "The layers have no such property that could get a keyframe.";
 pub(crate) const NO_EXPRESSION: &str = "The selection has no expression.";
 pub(crate) const NO_ERRORS: &str = "No expression has an error.";
 pub(crate) const NO_PROXY: &str = "The selected items have no proxy.";
@@ -147,6 +148,7 @@ fn need(inv: &Invocation) -> Option<Need> {
         | ids::REVEAL_COMP_IN_PROJECT
         | ids::CROP_TO_ROI
         | ids::REVEAL
+        | ids::TOGGLE_KEY
         | ids::PASTE
         | ids::PASTE_REVERSED
         | ids::PASTE_AT_TIME
@@ -187,7 +189,6 @@ fn need(inv: &Invocation) -> Option<Need> {
         | ids::SEPARATE_DIMENSIONS
         | ids::AUTO_ORIENT
         | ids::PRE_COMPOSE
-        | ids::TOGGLE_KEY
         | ids::ANIMATE_TEXT
         | ids::ADD_TEXT_SELECTOR
         | ids::REMOVE_ALL_TEXT_ANIMATORS
@@ -419,6 +420,7 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     (NO_MASK, "选中的图层没有蒙版。"),
     (TAKES_NO_MASK, "选中的图层不能加蒙版。"),
     (SELECT_MASK, "请先选中蒙版。"),
+    (NOT_KEYED, "这些图层没有这个属性，或者锁着，不能打关键帧。"),
     (MASK_IS_LOCKED, "这个蒙版锁着，先点它那一行左边的锁。"),
     (SELECT_PATH, "请先选中蒙版路径或形状路径。"),
     (SELECT_SHAPE, "请先在图层的内容里选中形状。"),

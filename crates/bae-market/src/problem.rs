@@ -51,6 +51,9 @@ pub enum Problem {
     NewerCatalog,
     /// Something the catalog needs is not in the package.
     Listing(String),
+    /// It would work, and is not as the market has it ([`bae_plugin::advice`]: what and how to
+    /// mend it).
+    Rules(String),
     /// On the way here.
     Fetching(bae_update::Problem),
     /// The address of something BAE cannot install from. (Empty: it has a password in it.)
@@ -103,6 +106,15 @@ impl Problem {
         }
     }
 
+    /// What is wrong with a package that does not load.
+    pub(crate) fn unloadable(all: Vec<Diagnostic>) -> Self {
+        match all.iter().find_map(|d| d.newer.clone()) {
+            Some(needs) if needs.is_empty() => Problem::NewerPackage,
+            Some(needs) => Problem::Misfit(Misfit::Version(needs)),
+            None => Problem::Invalid(all),
+        }
+    }
+
     /// For programs and agents.
     pub fn code(&self) -> &'static str {
         match self {
@@ -125,6 +137,7 @@ impl Problem {
             Problem::NotSigned | Problem::Catalog(_) => "bad_catalog",
             Problem::NewerCatalog => "catalog_needs_newer_bae",
             Problem::Listing(_) => "not_complete",
+            Problem::Rules(_) => "against_the_rules",
             Problem::Fetching(bae_update::Problem::Damaged) => "damaged",
             Problem::Fetching(bae_update::Problem::Stopped) => "stopped",
             Problem::Fetching(_) | Problem::GitHub(_) => "no_connection",
@@ -158,6 +171,7 @@ impl Problem {
                 | Problem::Loops(_)
                 | Problem::Reserved(_)
                 | Problem::Listing(_)
+                | Problem::Rules(_)
                 | Problem::Tag(..)
                 | Problem::NotAsNoted
         )
@@ -181,8 +195,13 @@ impl Problem {
                 with("Not installed: an effect of it could go round and round without end, and take the graphics card with it. For its author: {what}", &first)
             }
             Problem::Misfit(Misfit::Version(needs)) => {
-                with("Not installed: it is for BAE {what}.", needs)
-                    + &with(" This is {what}.", bae_platform::VERSION)
+                // (`>=0.3.0`, and nothing else, is what nearly all of them say.)
+                let least = needs.strip_prefix(">=").map(str::trim).filter(|v| !v.contains(','));
+                let needs = match least {
+                    Some(least) => with("Not installed: it needs BAE {what} or newer.", least),
+                    None => with("Not installed: it is for BAE {what}.", needs),
+                };
+                needs + &with(" This is {what}.", bae_platform::VERSION)
             }
             Problem::Misfit(Misfit::Platform(needs)) => with("Not installed: it is only for {what}.", needs),
             Problem::Reserved(id) => with("Not installed: “{what}” is an id of BAE's own.", id),
@@ -196,6 +215,7 @@ impl Problem {
             Problem::NotSigned => tr("The list of the plug-in market is not the real one. It was not used.").into(),
             Problem::Catalog(why) => with("The list of the plug-in market cannot be read: {what}", why),
             Problem::NewerCatalog => tr("The plug-in market needs a newer BAE. Update BAE first.").into(),
+            Problem::Rules(what) => with("Not listed. {what}", what),
             Problem::Listing(what) => with("For the plug-in market the package still needs: {what}", what),
             Problem::Fetching(bae_update::Problem::Damaged) => tr("Not installed: what was downloaded is not what the plug-in market has. It was deleted.").into(),
             Problem::Fetching(bae_update::Problem::Stopped) => tr("The download was stopped.").into(),

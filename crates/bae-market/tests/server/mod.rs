@@ -13,6 +13,8 @@ pub enum Page {
     Moved(String),
     /// Nobody says how large it is, as GitHub does not of the zips it makes.
     Unmeasured(Vec<u8>),
+    /// Nothing but this.
+    Says(&'static str),
 }
 
 #[derive(Clone)]
@@ -56,6 +58,9 @@ impl Server {
                         format!("302 Found\r\nContent-Length: 0\r\nLocation: {to}"),
                         Vec::new(),
                     ),
+                    Some(Page::Says(status)) => {
+                        (format!("{status}\r\nContent-Length: 0"), Vec::new())
+                    }
                     None => ("404 Not Found\r\nContent-Length: 0".to_owned(), Vec::new()),
                 };
                 let head = format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n");

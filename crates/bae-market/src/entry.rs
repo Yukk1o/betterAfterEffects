@@ -136,6 +136,10 @@ pub fn enter(
     if listing.summary.is_empty() {
         return Err(missing("description"));
     }
+    let advice = bae_plugin::advice::advise(&staged.package);
+    if let Some(advice) = advice.into_iter().find(|advice| advice.for_market) {
+        return Err(Problem::Rules(advice.text));
+    }
     fs::create_dir_all(market.join("entries"))?;
     let mut text = serde_json::to_vec_pretty(&listing).map_err(std::io::Error::other)?;
     text.push(b'\n');

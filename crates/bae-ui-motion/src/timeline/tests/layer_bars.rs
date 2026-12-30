@@ -782,3 +782,49 @@ fn an_end_of_one_selected_layer_trims_them_all() {
         assert_eq!(spans(&h), first, "one step");
     }
 }
+
+/// AE 26.2.1: footage of 24 frames per second ends between two frames of a comp of 30. A
+/// dragged end that comes near it, with Shift or without, lands on a frame; so does that
+/// end itself when it is trimmed.
+#[test]
+fn a_dragged_end_lands_on_a_frame_beside_footage_that_ends_between_two() {
+    let mut h = H::new();
+    let other = path(
+        &h.run(
+            "comp.create",
+            json!({"width": 64, "height": 36, "fps": 24, "duration": Time::from_seconds(101.0 / 24.0)}),
+        )["path"],
+    );
+    let film = path(
+        &h.run(
+            "layer.create",
+            json!({"comp": h.comp, "kind": "pre_comp", "source": other}),
+        )["path"],
+    );
+    let layer = h.layer.clone();
+    h.run(
+        "layer.trim",
+        json!({"layers": [layer], "in_point": 0, "out_point": Time::from_seconds(3.0)}),
+    );
+    let out = |h: &H, l: &PrimPath| query::layer_timing(&h.stage, l).out_point.0 as f64;
+    let frame = (SEC / 30) as f64;
+    assert_eq!(out(&h, &film) / frame, 126.25);
+    let mut tl = h.bars();
+    let y = |tl: &TimelinePanel, l: &PrimPath| {
+        let bar = tl.last_bars.iter().find(|(p, _)| p == l).unwrap();
+        bar.1.center().y
+    };
+    let at = pos2(x_of(&tl, 3.0) - 1.0, y(&tl, &layer));
+    let near = pos2(x_of(&tl, 101.0 / 24.0) + 1.0, at.y);
+    let r = h.drag(&mut tl, at, near, Modifiers::SHIFT);
+    h.apply(&r);
+    assert_eq!(out(&h, &layer) / frame, 126.0);
+    // The film's own end, a second back.
+    h.frame(&mut tl, Vec::new(), Modifiers::NONE);
+    let at = pos2(x_of(&tl, 101.0 / 24.0) - 1.0, y(&tl, &film));
+    let to = at - vec2(x_of(&tl, 1.0) - x_of(&tl, 0.0), 0.0);
+    h.session().lock().selected_layers = vec![film.clone()];
+    let r = h.drag(&mut tl, at, to, Modifiers::NONE);
+    h.apply(&r);
+    assert_eq!(out(&h, &film) / frame, 96.0);
+}

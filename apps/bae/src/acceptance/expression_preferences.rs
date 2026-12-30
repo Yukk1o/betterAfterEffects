@@ -1,11 +1,13 @@
 use super::*;
 
-/// What EE shows: the properties with an expression, its text open. (P and the others leave
-/// that closed, under its arrow, as in After Effects.)
+/// EE, both within one frame however slow the machine is: the properties with an expression,
+/// its text open. (P and the others leave that closed, under its arrow, as in After Effects.)
 fn show_expressions(h: &mut Ui) {
-    let what = serde_json::json!({"what": "expressions"});
-    h.state_mut()
-        .dispatch(Invocation::with_params("motion.reveal", what));
+    for _ in 0..2 {
+        let what = serde_json::json!({"what": "effects"});
+        h.state_mut()
+            .dispatch(Invocation::with_params("motion.reveal", what));
+    }
     settle(h);
 }
 

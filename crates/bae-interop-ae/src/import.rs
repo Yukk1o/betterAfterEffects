@@ -932,6 +932,11 @@ impl Importer<'_> {
                 own.is_some_and(|own| own != bae_model::schema::auto_orient(said))
             });
             out.extend(orient.map(|own| ("auto_orient".to_owned(), own)));
+            // The mask a text goes along masks by its mode, as in AE.
+            if out.contains_key("text:path") {
+                let on = AttrSpec::with_value(Value::Bool(true));
+                out.insert("text:path_mask_mode".into(), on);
+            }
         }
         spec.attrs = out;
     }

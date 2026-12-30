@@ -132,6 +132,11 @@ impl TargetEffect for ChannelEffect {
             return Ok(input.clone());
         }
         let params = Params::new(&self.def, p);
+        // Without its pass Cryptomatte leaves the picture as it is, whatever its output
+        // (AE 26.2.1).
+        if self.method == Method::Crypto && !ids::has_pass(channels, params) {
+            return Ok(input.clone());
+        }
         let ramp = (self.method == Method::Fog)
             .then(|| layer_input::dependency(p, 7, false))
             .flatten()

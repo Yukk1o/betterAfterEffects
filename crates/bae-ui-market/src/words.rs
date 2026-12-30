@@ -5,10 +5,11 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     ("Plug-in Market...", "插件市场..."),
     ("All Plug-ins", "全部插件"),
     ("Installed", "已安装"),
-    ("Categories", "分类"),
+    ("Kinds", "种类"),
+    ("Effects", "效果"),
+    ("Script Tools", "脚本工具"),
     ("Motion", "动画"),
     ("Project Templates", "工程模板"),
-    ("Tools and Scripts", "工具和脚本"),
     ("Install", "安装"),
     ("Update", "更新"),
     ("Stop", "停止"),
@@ -98,6 +99,23 @@ pub(crate) const ZH: &[(&str, &str)] = &[
         "别的事 BAE 不让它做。以后的版本想要更多，会再问你。",
     ),
     ("Allow and Install", "同意并安装"),
-    // The menu our own tools are in.
-    ("BAE Tools", "BAE 工具"),
+    ("Comes with BAE", "自带"),
+    ("Will be in {place}", "装好以后在 {place}"),
+    ("Add to Layer", "加到图层"),
+    ("What Is in It", "里面有什么"),
+    ("Run", "运行"),
+    (
+        "“{name}” is installed: {place}.",
+        "“{name}”装好了，在 {place}。",
+    ),
+    ("“{name}” is installed.", "“{name}”装好了。"),
+    (
+        "Too slow for this graphics card, switched off",
+        "在这张显卡上太慢，已停用",
+    ),
+    // Under File > New.
+    ("From Template", "从模板新建"),
+    // Where the ones a search among the effects finds are.
+    ("Script: {place}", "脚本，在 {place}"),
+    ("Project template: {place}", "工程模板，在 {place}"),
 ];

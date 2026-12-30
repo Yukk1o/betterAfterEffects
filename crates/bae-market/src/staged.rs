@@ -102,7 +102,7 @@ impl Staged {
         if let Err(error) = now.and_then(|f| f.set_modified(std::time::SystemTime::now())) {
             tracing::info!("{}: {error}", manifest.display());
         }
-        let package = Package::load(&source).map_err(Problem::Invalid)?;
+        let package = Package::load(&source).map_err(Problem::unloadable)?;
         // (Loading does not look for them: it is asked once, here.)
         let loops = package.check_loops();
         if !loops.is_empty() {
@@ -168,7 +168,7 @@ impl Staged {
 }
 
 /// The files of the package in `from`, as they are now, into `to`.
-fn copy(from: &Path, to: &Path) -> Result<(), Problem> {
+pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), Problem> {
     let mut left = files::MOST_BYTES;
     for (name, path) in files::list(from)? {
         let length = fs::metadata(&path)?.len();

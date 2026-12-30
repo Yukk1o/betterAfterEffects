@@ -51,6 +51,8 @@ mod seen;
 pub(crate) mod system_color;
 mod upkeep;
 #[cfg(windows)]
+mod win_close;
+#[cfg(windows)]
 mod win_dpi;
 #[cfg(windows)]
 mod win_import;
@@ -100,6 +102,18 @@ use bae_ui::dialog::{Alert, AlertButton, AlertKind};
 const CANCEL_SAVE: &str = "file.cancel_save";
 /// The alert after a failed GPU allocation.
 pub(crate) const GPU_LOST_NOTICE: &str = "The graphics card stopped responding. BAE reconnected to it; your project is unchanged and cached frames were dropped.";
+/// `BAE_DEBUG_LOSE_CARD=<file>`: once the file is there the device is removed as by the
+/// system; while `gone` is in it no other is found. For `tools/windows/card_gone.py`.
+const DEBUG_LOSE_CARD: &str = "BAE_DEBUG_LOSE_CARD";
+/// BAE ends: the card was lost and cannot be had again. What became of the open project,
+/// or that there was none.
+pub(crate) const GPU_GONE_KEPT: &str = "The graphics driver stopped. A copy of what was not saved is kept, and can be restored the next time BAE starts.";
+pub(crate) const GPU_GONE_NOT_KEPT: &str = "The graphics driver stopped, and BAE has to end. What was changed since the project was last saved could not be kept: {why}";
+pub(crate) const GPU_GONE: &str = "The graphics driver stopped, and BAE has to end.";
+/// BAE does not start.
+pub(crate) const NO_CARD: &str = "BAE found no graphics card it can use and cannot start. Update the graphics driver, or restart the computer.";
+/// Windows' software card is old, and draws most layer styles wrong (`bae_gpu::software_card`).
+pub(crate) const STYLES_LACK: &str = "No graphics card: some layer styles are not drawn.";
 /// Other programs have the graphics card's memory, and BAE gave some back for them.
 pub(crate) const CROWDED_NOTICE: &str = "Other programs have {others} of the graphics card's {total} of memory. BAE takes less for now and is slower.";
 /// The same, where the program that has most is known.
@@ -315,6 +329,36 @@ pub(crate) fn media_folders(
     )
 }
 
+/// What BAE says when it ends for want of a graphics card, by what became of the project.
+fn last_words(outcomes: &[crash::EmergencyOutcome]) -> String {
+    match crate::emergency::of_the_project(outcomes) {
+        Some(Ok(_)) => tr(GPU_GONE_KEPT).to_owned(),
+        Some(Err(why)) => tr(GPU_GONE_NOT_KEPT).replace("{why}", why),
+        None => tr(GPU_GONE).to_owned(),
+    }
+}
+
+/// The one way out on Windows when the graphics card is gone, with the lost device and all that
+/// uses it still in place: saves as a crash does, says what happened, and stops the process
+/// without taking anything down.
+#[cfg(windows)]
+fn end_as_it_is(reason: &str) -> ! {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    crash::hold_other_crashes();
+    win_stuck::hold_other_faults();
+    let outcomes = crash::report_fatal(&format!("{}: {reason}", crate::emergency::CARD_GONE));
+    win_stuck::say(&last_words(&outcomes));
+    // SAFETY: this process ends here; no thread of it goes on.
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+    std::process::exit(1)
+}
+
+/// [`last_words`] of a crash.
+#[cfg(windows)]
+fn farewell(outcomes: &[crash::EmergencyOutcome]) {
+    win_stuck::say(&last_words(outcomes));
+}
+
 /// Quit, then start again in Safe Mode (installed plugins off).
 fn restart_in_safe_mode() -> Invocation {
     Invocation::with_params(ids::QUIT, serde_json::json!({ "restart_safe": true }))
@@ -458,6 +502,7 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
         let proxy = proxy.clone();
         muda::MenuEvent::set_event_handler(Some(move |event| {
             let keys = menu::key_equivalent_modifiers();
+            menu::picked();
             let _ = proxy.send_event(UserEvent::Menu(event, keys));
         }));
     }
@@ -672,7 +717,7 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
         && let Some(crash) = app.remove_resource::<crate::emergency::PreviousCrash>()
     {
         crash_copy.clone_from(&crash.copy);
-        workspace.offer_crash_repair(crash.copy);
+        workspace.offer_crash_repair(crash.copy, crash.card);
     }
     if startup.is_none() && global.smoke_test.is_none() && !global.safe_mode {
         workspace.start_without_project();
@@ -731,6 +776,8 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
         to_show: None,
         last_resize: None,
         recoveries: 0,
+        last_words: None,
+        debug_lose_card: std::env::var_os(DEBUG_LOSE_CARD).map(Into::into),
         gate: CommitGate::default(),
         gate_deadline: None,
         ui_passes: 0,
@@ -768,8 +815,10 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
         editing_told: crate::collab::EditingTold::default(),
         editing_notice_at: None,
         lower_level_offered: false,
+        styles_lack_told: false,
         step_notice: Default::default(),
         plugin_failures: Default::default(),
+        dismissed_plugin_waits: Default::default(),
         misplaced: None,
         unlike_illustrator: Default::default(),
         collab_client: None,
@@ -890,8 +939,16 @@ pub fn run(mut app: App, global: &GlobalOptions, prefs: Arc<bae_prefs::PrefsStor
     // to. (A process ended before that leaves them next to the file, for the
     // next one to open it.)
     let away = shell.document.take_put_away();
+    let last_words = shell.last_words.take();
     drop(shell);
     drop(instance);
+    if let Some(words) = last_words {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(bae_platform::APP_NAME)
+            .set_description(words)
+            .show();
+    }
     away.wait();
     install_waiting(updates);
     exit_code
@@ -982,10 +1039,14 @@ struct Shell {
     editing_notice_at: Option<Instant>,
     /// The notice of too little graphics memory offered a lower performance level.
     lower_level_offered: bool,
+    /// The user was told that some layer styles are not drawn ([`STYLES_LACK`]).
+    styles_lack_told: bool,
     /// What of the last thing the user did could not be done.
     step_notice: ui::step_notice::StepNotice,
     /// Plug-ins that could not be loaded and the user has not looked at.
     plugin_failures: crate::plugin_failures::PluginFailures,
+    /// Waiting plug-in notices the user closed during this session.
+    dismissed_plugin_waits: crate::plugin_waits::Dismissed,
     /// Plug-ins and scripts in the wrong place that the user was not told of yet.
     misplaced: Option<crate::misplaced::Misplaced>,
     unlike_illustrator: crate::unlike_illustrator::UnlikeIllustrator,
@@ -1064,6 +1125,10 @@ struct Shell {
     /// Time of the last `Resized` event while live-resize mode is on.
     last_resize: Option<Instant>,
     recoveries: u32,
+    /// Why BAE ends, said by the system's message box once its windows are gone.
+    last_words: Option<String>,
+    /// [`DEBUG_LOSE_CARD`].
+    debug_lose_card: Option<std::path::PathBuf>,
     /// Holds file commands and Quit until the edits before them are committed.
     gate: CommitGate,
     /// When held commands run even without the committing frame.
@@ -1231,12 +1296,24 @@ impl Shell {
 
         let lost_subscription = {
             let proxy = self.proxy.clone();
+            #[cfg(windows)]
+            let has_a_user = self.smoke.is_none();
             gpu.on_device_lost(move |info| {
                 if !info.destroyed {
+                    // Whatever crashes before there is another one crashes because of it.
+                    crash::set_context(crate::emergency::CARD, crate::emergency::CARD_STOPPED);
+                    #[cfg(windows)]
+                    if has_a_user {
+                        crash::set_farewell(Some(farewell));
+                    }
                     let _ = proxy.send_event(UserEvent::DeviceLost);
                 }
             })
         };
+        if self.recoveries > 0 {
+            crash::set_context(crate::emergency::CARD, "there again");
+            crash::set_farewell(None);
+        }
         self.app.insert_resource(gpu.clone());
         if let Some(desktop) = self
             .app
@@ -1489,6 +1566,24 @@ impl Shell {
                 if let Some(plugin) = inv.params.get("plugin").and_then(|p| p.as_str()) {
                     bae_aex::windows::show(std::path::Path::new(plugin));
                 }
+            }
+            crate::plugin_waits::DISMISS => {
+                if let Some(plugin) = inv.params.get("plugin").and_then(|p| p.as_str()) {
+                    let says = inv
+                        .params
+                        .get("says")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.dismissed_plugin_waits
+                        .dismiss(std::path::PathBuf::from(plugin), says);
+                }
+                if let Some(view) = &mut self.view
+                    && view.status.notice_stays
+                {
+                    view.status.say(String::new());
+                }
+                self.show_waiting_plugins();
             }
             crate::autosave::FORGET => {
                 if let Some(path) = inv.params.get("path").and_then(|p| p.as_str()) {
@@ -3093,7 +3188,10 @@ impl Shell {
         let Some(view) = &mut self.view else {
             return;
         };
-        let waits = waiting.first().map(crate::plugin_waits::notice);
+        let waits = self
+            .dismissed_plugin_waits
+            .first(&waiting)
+            .map(crate::plugin_waits::notice_with_dismiss);
         if view.status.say_waiting(waits) {
             // (When the other notice goes nothing else may have BAE draw again.)
             (view.egui_ctx).request_repaint_after(Duration::from_millis(250));
@@ -3154,6 +3252,12 @@ impl Shell {
             let text =
                 tr("“{layer}” has too many shapes to be drawn: it is missing in the picture.");
             self.set_notice(text.replace("{layer}", &name));
+        }
+        // (Said once: it is so for as long as this computer has no graphics card.)
+        if bae_render::effect::styles_lacked()
+            && !std::mem::replace(&mut self.styles_lack_told, true)
+        {
+            self.set_notice(tr(STYLES_LACK).to_owned());
         }
     }
 
@@ -3305,6 +3409,42 @@ impl Shell {
         }
     }
 
+    /// The main window was asked to close: a floating panel drawn in it goes instead, where that
+    /// one is meant ([`win_close`]); whether one was.
+    #[cfg(windows)]
+    fn close_floating_panel(&mut self) -> bool {
+        let Some(view) = &self.view else {
+            return false;
+        };
+        if view.native || self.workspace.modal_open(self.app.resources()) {
+            return false;
+        }
+        let Some(by) = dialogs::hwnd(&view.window).and_then(win_close::meant) else {
+            return false;
+        };
+        let at = pointer_over(&view.window).map(|at| at / view.egui_ctx.zoom_factor());
+        let dock = self.workspace.dock_mut();
+        let under = at.and_then(|at| dock.floating_at(&view.egui_ctx, at));
+        // (A click in an extension's page is not heard by the dock.)
+        let worked_in = dock.floating_with(self.cep.with_keyboard());
+        let floating = match by {
+            win_close::By::Key => worked_in.or(under),
+            win_close::By::Pointer => under.or(worked_in),
+        };
+        tracing::info!(
+            ?by,
+            ?under,
+            ?worked_in,
+            "the main window was asked to close"
+        );
+        let Some(floating) = floating else {
+            return false;
+        };
+        dock.close_floating(floating);
+        view.window.request_redraw();
+        true
+    }
+
     /// Runs the invocations collected since the last call: edits first, file
     /// commands and Quit after them — and, while a value is being typed, only
     /// after the frame in which ending the edit commits it ([`CommitGate`]).
@@ -3449,6 +3589,26 @@ impl Shell {
             .clone()
     }
 
+    /// What was asked of BAE before a plug-in's script is done before it, as in AE, where an
+    /// item of the menu has done its work once the pick is back. (FX Console on Windows picks
+    /// the effect in the Effect menu and counts the layer's; with none more it puts one on
+    /// itself, so there were two.) Else what an action asks for waits for a frame.
+    #[cfg(any(target_os = "macos", windows))]
+    fn finish_for_plug_ins(&mut self, event_loop: &ActiveEventLoop) {
+        /// Actions that ask for actions: no more in a row.
+        const DEEP: usize = 8;
+        if !bae_aex::effect::scripts::waiting() {
+            return;
+        }
+        for _ in 0..DEEP {
+            self.pending.extend(self.workspace.take_invocations());
+            if self.pending.is_empty() {
+                return;
+            }
+            self.run_pending(event_loop);
+        }
+    }
+
     /// What the AE plug-ins that stay go by ([`bae_aex::stay`]), and
     /// idle time for effects that asked for it (AEGP idle hooks), with
     /// the active comp and the project's revision; the scripts they run
@@ -3456,6 +3616,10 @@ impl Shell {
     /// A plug-in busy rendering gets it on a later tick.
     #[cfg(any(target_os = "macos", windows))]
     fn run_aex_idle(&mut self) {
+        // (Before [`Self::finish_for_plug_ins`] could see to it. Its event brings us back here.)
+        if menu::on_the_way() {
+            return;
+        }
         let active = self
             .app
             .resource::<bae_ui_motion::SharedSession>()
@@ -3969,6 +4133,16 @@ impl Shell {
             self.view = Some(view);
             return;
         }
+        // Windows took the device away, and gives no other while anything in this process
+        // holds it. Taken down under the threads that work with it BAE crashes, before
+        // anything is saved: so nothing is touched, and what is not saved comes first.
+        #[cfg(windows)]
+        if self.smoke.is_none()
+            && let Some(reason) = view.gpu.removed_reason()
+        {
+            self.view = Some(view);
+            end_as_it_is(&reason);
+        }
         self.recoveries += 1;
         let info = view.gpu.lost_info();
         tracing::warn!(
@@ -3977,8 +4151,7 @@ impl Shell {
             self.recoveries
         );
         if self.recoveries > MAX_DEVICE_RECOVERIES {
-            let _ = crash::run_emergency_saves();
-            self.fail(
+            self.end_without_gpu(
                 event_loop,
                 &anyhow::anyhow!("the GPU device was lost repeatedly; giving up"),
             );
@@ -3998,7 +4171,15 @@ impl Shell {
         let mut view = view;
         let accesskit = view.egui_state.accesskit.take();
         drop(view); // Release every resource of the dead device first.
-        match self.create_view(window) {
+        let gone = self.debug_lose_card.as_ref().is_some_and(|file| {
+            std::fs::read_to_string(file).is_ok_and(|text| text.contains("gone"))
+        });
+        let made = if gone {
+            Err(anyhow::anyhow!("no graphics card ({DEBUG_LOSE_CARD})"))
+        } else {
+            self.create_view(window)
+        };
+        match made {
             Ok(mut view) => {
                 view.egui_state.accesskit = accesskit;
                 if self.accesskit_active {
@@ -4014,8 +4195,25 @@ impl Shell {
                     )));
                 }
             }
-            Err(error) => self.fail(event_loop, &error),
+            Err(error) => self.end_without_gpu(event_loop, &error),
         }
+    }
+
+    /// Ends BAE because there is no GPU to go on with. What is not saved is kept as
+    /// after a crash, and the next launch offers it; once the windows are gone the
+    /// system's message box says so ([`run`]).
+    fn end_without_gpu(&mut self, event_loop: &ActiveEventLoop, error: &anyhow::Error) {
+        if self.smoke.is_none() {
+            #[cfg(windows)]
+            end_as_it_is(&format!("{error:#}"));
+            #[cfg(not(windows))]
+            {
+                let outcomes =
+                    crash::report_fatal(&format!("{}: {error:#}", crate::emergency::CARD_GONE));
+                self.last_words = Some(last_words(&outcomes));
+            }
+        }
+        self.fail(event_loop, error);
     }
 
     /// Draws and presents the floating windows' passes with the main
@@ -4638,6 +4836,12 @@ impl Shell {
             // Playback paces its own frames; this only keeps looking.
             let look = Instant::now() + Duration::from_millis(200);
             self.repaint_at = Some(self.repaint_at.map_or(look, |at| at.min(look)));
+        }
+        if self.recoveries == 0
+            && let Some(file) = &self.debug_lose_card
+            && file.exists()
+        {
+            view.gpu.remove_device();
         }
         if presented && let Some(smoke) = &mut self.smoke {
             smoke.rendered += 1;
@@ -5269,7 +5473,12 @@ impl ApplicationHandler<UserEvent> for Shell {
                     self.offer_left_copy(kept.as_deref(), true);
                 }
             }
-            Err(error) => self.fail(event_loop, &error),
+            Err(error) => {
+                if self.smoke.is_none() {
+                    self.last_words = Some(format!("{}\n\n{error:#}", tr(NO_CARD)));
+                }
+                self.fail(event_loop, &error);
+            }
         }
     }
 
@@ -5389,6 +5598,10 @@ impl ApplicationHandler<UserEvent> for Shell {
                 view.window.request_redraw();
             }
             WindowEvent::CloseRequested => {
+                #[cfg(windows)]
+                if self.close_floating_panel() {
+                    return;
+                }
                 // Through the dispatch: unsaved changes are asked about first.
                 self.pending.push(Invocation::new(ids::QUIT));
             }
@@ -5467,6 +5680,7 @@ impl ApplicationHandler<UserEvent> for Shell {
                 self.request_redraw();
             }
             UserEvent::Menu(event, keys) => {
+                menu::arrived();
                 let id = event.id.as_ref();
                 if let Some(index) = id.strip_prefix(native_menus::POPUP) {
                     self.native_menu_chosen(index);
@@ -5661,6 +5875,7 @@ impl ApplicationHandler<UserEvent> for Shell {
         {
             self.sync_cep();
             self.run_cep_messages();
+            self.finish_for_plug_ins(event_loop);
             self.run_aex_idle();
         }
         self.run_pending(event_loop);

@@ -70,6 +70,19 @@ def still(least=1.5, seconds=12, apart=0.8):
     return before
 
 
+def gone(before, there, now):
+    """Whether what came from `before` to `there` is not on the screen any more: half of its pixels are others again. (Not
+    whether all is as it was: a click leaves its traces, such as the outline of the active panel.)"""
+    from PIL import ImageChops
+
+    def other(a, b):
+        return ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v else 0)
+
+    came = other(before, there)
+    left = ImageChops.multiply(came, other(there, now))
+    return left.histogram()[255] >= 0.5 * came.histogram()[255]
+
+
 def own_windows(bae):
     """The windows of BAE's besides its main one."""
     found = []
@@ -160,8 +173,8 @@ def one(results, mouse, bae, pages, side, window, table):
         return
     # What is typed is the page's to begin with.
     click(*pages.inside("green", 60, 32))
-    time.sleep(0.5)
-    before = grab()
+    # (Without a graphics card BAE's picture still shows for seconds which panel was the active one before that click.)
+    before = still(0.5)
     row = {"side": side, "window": name}
     try:
         opens()
@@ -176,6 +189,8 @@ def one(results, mouse, bae, pages, side, window, table):
     if not seen:
         results.add(False, f"{side}, {name}: it did not open")
         return
+    # (The page makes room at once, and without a graphics card the menu itself can be a picture later.)
+    now = still(0)
     good = True
     for page in docked:
         at, count, whole = changed(before, now, pages.at[page])
@@ -189,10 +204,14 @@ def one(results, mouse, bae, pages, side, window, table):
     still()
     # (The keys may still be the page's, which was clicked last: then nothing closes it. Without a graphics card
     # BAE's picture can be behind: it gets ten seconds.)
-    most = 0.3 * changed(before, now, (0, 0, *before.size))[1]
-    if not until(lambda: changed(before, grab(), (0, 0, *before.size))[1] <= most, 10, None):
+    if not until(lambda: gone(before, now, grab()), 10, None):
         row["closes"], good = "NOT by the keyboard", False
         bae.shot(f"{side} {name} not closed")
+        # (What it was judged by.)
+        last = grab()
+        for what, picture in (("before it", before), ("with it", now), ("at last", last)):
+            picture.save(os.path.join(bae.out, f"{side} {name}, {what}.png"))
+        print("not closed:", changed(before, now, (0, 0, *before.size)), "came,", changed(now, last, (0, 0, *before.size)), "went since; judged now:", gone(before, now, last), flush=True)
         button = mouse.rects("^Cancel$") or mouse.rects("^Close Window$")
         if button:
             mouse.hand.click(((button[0][0] + button[0][2]) / 2, (button[0][1] + button[0][3]) / 2))

@@ -102,10 +102,7 @@ pub fn install(progress: &Progress) -> io::Result<()> {
     if super::installed() {
         return Ok(());
     }
-    let curl = std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)
-        .ok_or_else(|| io::Error::other("Missing system directory"))?
-        .join("System32/curl.exe");
+    let curl = bae_platform::curl::program();
     let source = download::Source {
         url: URL,
         protocol: "https",

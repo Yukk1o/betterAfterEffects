@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bae_model::ColdSort as _;
 use bae_platform::AppDirs;
 use bae_platform::settings::{SettingsFile, write_atomic};
 use bae_plugin::manifest::MANIFEST_FILE;
@@ -85,6 +84,10 @@ pub struct Installed {
     pub path: PathBuf,
     /// The user has it loaded.
     pub enabled: bool,
+    /// It comes with BAE, in this version or an older one: it cannot be removed.
+    pub built_in: bool,
+    /// BAE switched it off itself: an effect of it is too slow for the graphics card.
+    pub too_slow: bool,
 }
 
 impl Installed {
@@ -94,6 +97,10 @@ impl Installed {
 
     /// Whether its files are not those any more that were installed. Reads them all.
     pub fn changed(&self) -> bool {
+        // (Nobody installed what is only part of BAE.)
+        if self.record.fingerprint.is_empty() {
+            return false;
+        }
         let now = files::list(&self.path).and_then(|files| Ok(files::fingerprint(&files)?.0));
         now.as_ref() != Ok(&self.record.fingerprint)
     }
@@ -113,6 +120,8 @@ pub enum Done {
 #[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
+    /// What comes with BAE ([`bae_plugin::built_in`]). Nothing is written there.
+    built_in: Option<PathBuf>,
     settings: SettingsFile<PluginSettings>,
 }
 
@@ -123,6 +132,7 @@ impl Store {
     pub fn new(dirs: &AppDirs) -> Self {
         Self {
             root: dirs.user_plugins.clone(),
+            built_in: bae_plugin::built_in(dirs),
             settings: PluginSettings::file(&dirs.config),
         }
     }
@@ -183,6 +193,10 @@ impl Store {
                 .join(MANIFEST_FILE)
                 .is_file()
         });
+        let there = match there {
+            None => self.keep_built_in(staged.id(), &home, &version)?,
+            there => there,
+        };
         // (The same version again: what was before it still is.)
         let (before, unwanted) = match &there {
             Some(there) if there.version == version => {
@@ -229,6 +243,29 @@ impl Store {
         })
     }
 
+    /// Copies the one that came with BAE to `home` when a newer `version` takes its place: it is the
+    /// version before that one, to go back to, also when a later BAE comes with another.
+    fn keep_built_in(
+        &self,
+        id: &str,
+        home: &Path,
+        version: &semver::Version,
+    ) -> Result<Option<Record>, Problem> {
+        let ours = self.of_bae(id, &PluginSettings::default());
+        let Some(ours) = ours.filter(|ours| ours.record.version < *version) else {
+            return Ok(None);
+        };
+        let place = home.join(ours.record.version.to_string());
+        if place.exists() {
+            self.discard(&place)?;
+        }
+        crate::staged::copy(&ours.path, &place)?;
+        Ok(Some(Record {
+            fingerprint: files::fingerprint(&files::list(&place)?)?.0,
+            ..ours.record
+        }))
+    }
+
     /// Puts the folder of a version where the one before is kept, instead of what is there.
     fn keep(&self, home: &Path, old: &Path) -> Result<(), Problem> {
         let kept = home.join(BEFORE);
@@ -272,13 +309,17 @@ impl Store {
         self.keep(&home, &now.path)
     }
 
-    /// Removes an installed plug-in. What projects have of it stays in them.
+    /// Removes an installed plug-in. What projects have of it stays in them. One that comes with
+    /// BAE is not loaded any more.
     pub fn remove(&self, id: &str) -> Result<Installed, Problem> {
         let installed = self.get(id)?;
         let done = self.turn().and_then(|_turn| {
-            self.discard(&self.root.join(id))?;
+            let home = self.root.join(id);
+            if home.exists() {
+                self.discard(&home)?;
+            }
             // (Whoever installs it again wants it.)
-            self.set(id, true)
+            self.set(id, !installed.built_in)
         });
         done.map(|_| installed).map_err(|p| p.at(&self.root))
     }
@@ -298,14 +339,58 @@ impl Store {
         self.settings.load().value.disabled
     }
 
-    /// Everything that is installed, by id.
+    /// Everything that is installed or comes with BAE, by id.
     pub fn all(&self) -> Vec<Installed> {
-        let disabled = self.disabled();
-        let mut all: Vec<_> = (fs::read_dir(&self.root).into_iter().flatten().flatten())
-            .filter_map(|e| self.read(&e.path(), &disabled))
-            .collect();
-        all.cold_sort_by(|a: &Installed, b| a.id().cmp(b.id()));
-        all
+        let settings = self.settings.load().value;
+        let folders = [Some(&self.root), self.built_in.as_ref()];
+        let folders = folders.into_iter().flatten();
+        let entries = folders.flat_map(|f| fs::read_dir(f).into_iter().flatten().flatten());
+        // (A folder is called by the id of what is in it.)
+        let names: BTreeSet<_> = entries.map(|e| e.file_name()).collect();
+        let names = names.iter().filter_map(|name| name.to_str());
+        names.filter_map(|id| self.find(id, &settings)).collect()
+    }
+
+    /// The plug-in `id`, as BAE loads it: of what is installed and what came with BAE the newer
+    /// one, and the installed one if they are the same.
+    fn find(&self, id: &str, settings: &PluginSettings) -> Option<Installed> {
+        let ours = self.of_bae(id, settings);
+        match self.read(&self.root.join(id), settings) {
+            Some(mut there) => match ours {
+                Some(ours) if ours.record.version > there.record.version => Some(ours),
+                ours => {
+                    there.built_in = ours.is_some();
+                    Some(there)
+                }
+            },
+            None => ours,
+        }
+    }
+
+    /// Where the plug-ins are that come with BAE.
+    pub(crate) fn built_in_folders(&self) -> Vec<PathBuf> {
+        let entries = self.built_in.iter().flat_map(fs::read_dir).flatten();
+        entries.flatten().map(|e| e.path()).collect()
+    }
+
+    /// What came with BAE as `id`.
+    fn of_bae(&self, id: &str, settings: &PluginSettings) -> Option<Installed> {
+        let path = self.built_in.as_ref()?.join(id);
+        let text = fs::read_to_string(path.join(MANIFEST_FILE)).ok()?;
+        let manifest = PluginManifest::parse(&text).ok()?;
+        let record = Record {
+            version: manifest.plugin.version.clone(),
+            fingerprint: String::new(),
+            origin: Origin::Catalog(crate::market::OURS.into()),
+            approval: None,
+            at: 0,
+            by_itself: false,
+            before: None,
+            unwanted: None,
+        };
+        let mut ours = Self::installed(id, path, manifest, record, settings)?;
+        ours.built_in = true;
+        Some(ours)
     }
 
     /// The installed plug-in `id`.
@@ -314,7 +399,7 @@ impl Store {
         if bae_plugin::id::check_plugin_id(id).is_err() {
             return Err(Problem::NotInstalled(id.to_owned()));
         }
-        if let Some(installed) = self.read(&self.root.join(id), &self.disabled()) {
+        if let Some(installed) = self.find(id, &self.settings.load().value) {
             return Ok(installed);
         }
         let dirs = [bae_plugin::PluginDir::new(
@@ -329,17 +414,35 @@ impl Store {
         })
     }
 
-    fn read(&self, home: &Path, disabled: &BTreeSet<String>) -> Option<Installed> {
+    fn read(&self, home: &Path, settings: &PluginSettings) -> Option<Installed> {
         let record = self.record(home)?;
         let path = home.join(record.version.to_string());
         let text = fs::read_to_string(path.join(MANIFEST_FILE)).ok()?;
         let manifest = PluginManifest::parse(&text).ok()?;
+        Self::installed(
+            home.file_name()?.to_str()?,
+            path,
+            manifest,
+            record,
+            settings,
+        )
+    }
+
+    fn installed(
+        folder: &str,
+        path: PathBuf,
+        manifest: PluginManifest,
+        record: Record,
+        settings: &PluginSettings,
+    ) -> Option<Installed> {
         // (A folder somebody copied under another name is not what was installed.)
-        if home.file_name()? != manifest.plugin.id.as_str() {
+        if folder != manifest.plugin.id {
             return None;
         }
         Some(Installed {
-            enabled: !disabled.contains(&manifest.plugin.id),
+            enabled: !settings.disabled.contains(folder),
+            too_slow: settings.too_slow(folder),
+            built_in: false,
             locale: Arc::new(Locale::read(&DirSource::new(&path)).unwrap_or_default()),
             manifest: Arc::new(manifest),
             record,

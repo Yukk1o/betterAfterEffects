@@ -176,12 +176,18 @@ pub(crate) fn change(
 
 /// Forgets that effects of `plugin` were too slow: the user wants it, so they are tried again.
 pub(crate) fn forget(tried: &mut BTreeMap<String, String>, plugin: &str) {
-    tried.retain(|text, outcome| {
-        let of_it = text
-            .strip_prefix(plugin)
-            .is_some_and(|rest| rest.starts_with('/'));
-        !of_it || matches!(Outcome::of(outcome), Some(Outcome::Takes { .. }))
-    });
+    tried.retain(|text, outcome| !is_failure(text, outcome, plugin));
+}
+
+/// Whether an effect of `plugin` was too slow, or its trial never ended.
+pub(crate) fn failed(tried: &BTreeMap<String, String>, plugin: &str) -> bool {
+    (tried.iter()).any(|(text, outcome)| is_failure(text, outcome, plugin))
+}
+
+fn is_failure(text: &str, outcome: &str, plugin: &str) -> bool {
+    let of_it = text.strip_prefix(plugin);
+    of_it.is_some_and(|rest| rest.starts_with('/'))
+        && !matches!(Outcome::of(outcome), Some(Outcome::Takes { .. }))
 }
 
 #[cfg(test)]
@@ -212,9 +218,11 @@ mod tests {
         assert_eq!(trials.outcome(&key(1, "A")), None);
         assert_eq!(settings.load().value.tried.len(), 2);
 
+        assert!(!settings.load().value.too_slow("com.example.glow"));
         trials.stop("com.example.glow", "Glow");
         let now = settings.load().value;
         assert!(now.disabled.contains("com.example.glow"));
+        assert!(now.too_slow("com.example.glow") && !now.too_slow("com.example"));
         assert_eq!(trials.notices.take()[0].kind, NoticeKind::TooSlow);
         // Wanted again: only what went well is still known.
         trials.write(&key(1, "C"), takes);

@@ -39,11 +39,22 @@ mod write;
 /// The number of the animation a layer of a 3D model plays (1 is the first),
 /// in the interchange.
 pub(crate) const MODEL_ANIMATION: &str = "ae:modelAnimation";
+/// What a layer of a 3D model does with shadows, lights and reflections in AE
+/// ([`MODEL_SWITCHES`]), where that is not as AE adds one: all on.
+const MODEL_OPTIONS: &str = "ae:modelOptions";
+/// Those switches in the layer's Compositing Options, and what one is that AE's
+/// file does not name (AE 26.2.1).
+const MODEL_SWITCHES: [(&str, f64); 4] = [
+    ("ADBE Casts Shadows", 0.),
+    ("ADBE Accepts Shadows", 1.),
+    ("ADBE Accepts Lights", 1.),
+    ("ADBE Appears in Reflections", 1.),
+];
 
 pub(crate) use write::is_model;
 pub use write::{
-    EffectDefs, NotWritable, Unwritable, encode, encode_edits, missing_ae_params, unread,
-    unwritable, with_ids, without_unwritable,
+    EffectDefs, NotWritable, Unwritable, encode, encode_edits, missing_ae_params,
+    only_first_frames, unread, unwritable, unwritable_as_before, with_ids, without_unwritable,
 };
 pub(crate) mod arbitrary_map;
 mod color;
@@ -62,6 +73,7 @@ mod pard;
 mod path_names;
 pub(crate) mod profiles;
 mod puppet;
+pub mod roto;
 mod settings;
 mod shown;
 mod trackers;
@@ -173,7 +185,7 @@ pub(crate) const LAYER_STYLES: &str = "ADBE Layer Styles";
 
 /// The report's words for what is not read yet (translated by the UI).
 const NOT_READ_YET: &str =
-    "not read from .aep files yet: export the project with the BAE script to bring it over";
+    "BAE cannot read this from .aep files yet; it may look different from After Effects";
 
 // ---------------------------------------------------------------- RIFX
 
@@ -349,7 +361,7 @@ fn time(seconds: f64) -> Value {
     ))
 }
 
-/// Marks a property whose Constrain Proportions chain (Scale, Size) is off:
+/// Marks a property whose Constrain Proportions chain (Scale, Size, Mask Feather) is off:
 /// `<property>#unlinked` (the importer maps it to `<attr>_unlinked`).
 pub(crate) const UNLINKED: &str = "#unlinked";
 
@@ -399,6 +411,14 @@ struct Item<'a> {
     footage: Option<Footage>,
     /// Comps: width, height (anchor point default of pre-comp layers).
     size: Option<(u32, u32)>,
+}
+
+impl Item<'_> {
+    /// Whether it is the file of a 3D model.
+    fn is_model(&self) -> bool {
+        let file = self.footage.as_ref().and_then(|f| f.file.as_ref());
+        file.is_some_and(|f| is_model(f.path.rsplit(['/', '\\']).next().unwrap_or_default()))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1221,6 +1241,16 @@ impl<'a> Reader<'a> {
                         for (name, setting) in &f.settings {
                             set(&mut t.spec, name, setting.clone());
                         }
+                        // The Footage panel's in and out point, where they are set.
+                        let points = it.chunk.child(b"ftgi").map(|c| Fields(c.data));
+                        let point = |at| points.as_ref()?.ratio(at, at + 4);
+                        let (first, end) = (point(0).unwrap_or(0.0), point(8).unwrap_or(-1.0));
+                        if first > 0.0 {
+                            set(&mut t.spec, "footage:in", time(first));
+                        }
+                        if end > first {
+                            set(&mut t.spec, "footage:out", time(end));
+                        }
                     }
                 }
                 None => {
@@ -1662,6 +1692,7 @@ impl<'a> Reader<'a> {
         if let Some(number) = animation.map(|b| u32::from_le_bytes(*b)).filter(|n| *n > 0) {
             set(s, "model:clip", Value::String(format!("#{number}")));
         }
+        let model = source.is_some_and(Item::is_model);
         let shape = (info.kind == "mesh").then(|| usize::from(info.light));
         if let Some(shape) = shape.and_then(|s| mesh::SHAPES.get(s)) {
             set(s, "mesh:shape", Value::Enum((*shape).into()));
@@ -1729,6 +1760,26 @@ impl<'a> Reader<'a> {
                 }
                 // A mesh layer's without a displacement map.
                 "ADBE Displacement Options" if hidden(c) => {}
+                mesh::COMPOSITING if model => {
+                    let own = items(c);
+                    let still = |p: &Chunk<'_>| {
+                        let raw = raw_prop(p);
+                        let still = raw.keys.is_none() && raw.expression.is_none();
+                        doubles(raw.cdat.filter(|_| still)?, 1).first().copied()
+                    };
+                    let switches = MODEL_SWITCHES.map(|(mn, unsaid)| {
+                        let said = own.iter().find(|(m, _)| m == mn);
+                        said.map_or(unsaid, |(_, p)| still(p).unwrap_or(1.))
+                    });
+                    if switches != [1.; 4] {
+                        set(s, MODEL_OPTIONS, Value::FloatList(switches.to_vec()));
+                    }
+                    // (Its shadow's color, and keys.)
+                    let known = |m: &str| MODEL_SWITCHES.iter().any(|(mn, _)| *mn == m);
+                    if own.iter().any(|(m, p)| !known(m) || still(p).is_none()) {
+                        unsupported(report, layer_path, Some(&mn), NOT_READ_YET);
+                    }
+                }
                 // Every 3D model's: nothing to lose while it is as AE adds it.
                 mesh::COMPOSITING | "ADBE3D Material Parade" if all_on(c) => {}
                 // Anything else, when it holds a value.
@@ -1772,8 +1823,8 @@ impl<'a> Reader<'a> {
         // The anchor point of a layer with a source (a null's is a solid) is
         // stored as a fraction of the source's size (x of the width, y and z
         // of the height); text, shapes, cameras and lights have none and keep
-        // it in pixels.
-        let source_size = source.and_then(|src| {
+        // it in pixels, as 3D models do.
+        let source_size = source.filter(|_| !model).and_then(|src| {
             src.footage
                 .as_ref()
                 .map(|f| (f.width, f.height))
@@ -2696,7 +2747,9 @@ impl Reader<'_> {
                 .or(src.size)
         });
         let own = source.filter(|_| !info.effects_in_comp_space());
-        Some([source, own.or(it.size)])
+        let model = info.source.and_then(|id| self.item(id));
+        let model = model.is_some_and(Item::is_model);
+        Some([source.filter(|_| !model), own.or(it.size)])
     }
 
     /// A pre-comp layer's values for its comp's published properties
@@ -2746,7 +2799,12 @@ impl Reader<'_> {
                 .or_else(|| c.list_child(b"tdbs").and_then(|t| t.child(b"tdsb")))
                 .and_then(|f| Fields(f.data).u32(0))
                 .unwrap_or(0);
-            if flags & 1 == 0 {
+            // (AE 26.2.1 plays keys and expressions without the flag too.)
+            let moves = || {
+                let own = raw_prop(c.list_child(b"tdbs").unwrap_or(c));
+                own.keys.is_some() || own.expression.is_some()
+            };
+            if flags & 1 == 0 && !moves() {
                 continue;
             }
             let attr = format!("{}{}", bae_model::essential::OVERRIDE_PREFIX, ctrl.entry);
@@ -3171,8 +3229,11 @@ fn mask_properties(
                 } else {
                     1.0
                 };
-                raw_prop(c)
-                    .into_attr(&mn, [scale; 3], clock, layer, report, path)
+                let raw = raw_prop(c);
+                if raw.unlinked {
+                    set(spec, &format!("{key}{UNLINKED}"), Value::Bool(true));
+                }
+                raw.into_attr(&mn, [scale; 3], clock, layer, report, path)
                     .map(|a| reshape(a, PARAM_POINT))
             }
             _ => {
@@ -3464,15 +3525,21 @@ fn bezier(shap: &Chunk<'_>, (w, h): (f64, f64)) -> Option<BezierPath> {
         out_tangents[i] = rel(point(3 * i + 1), vertices[i]);
         in_tangents[next] = rel(point(3 * i + 2), vertices[next]);
     }
-    Some(BezierPath {
+    let mut path = BezierPath {
         vertices,
         in_tangents,
         out_tangents,
         closed,
-        feather: shap
-            .child(b"fth5")
-            .map_or_else(Vec::new, |f| feather_points(f.data)),
-    })
+        feather: Vec::new(),
+    };
+    if let Some(f) = shap.child(b"fth5") {
+        let mut points = feather_points(f.data);
+        for p in &mut points {
+            p.t = path.t_at_part(p.segment, p.t);
+        }
+        path.feather = points;
+    }
+    Some(path)
 }
 
 /// A mask's variable-width feather points (`fth5`), 32 bytes each: the
@@ -3556,7 +3623,9 @@ const PARAM_NO_VALUE: &[u8] = &[9, 13, 14, 15];
 /// parameter) -9999990, and numbers of any length. Negative numbers key as
 /// their 32 bits, as the plug-in runner keys AE's ids.
 fn param_key(mn: &str) -> Option<(i32, String)> {
-    let mut named = puppet::PARAMS.iter().chain(&paint::PARAMS);
+    let mut named = (puppet::PARAMS.iter())
+        .chain(&paint::PARAMS)
+        .chain(&roto::PARAMS);
     if let Some((_, id)) = named.find(|(name, _)| *name == mn) {
         return Some((*id, bae_model::effect::param_attr(*id as u32)));
     }
@@ -3708,6 +3777,9 @@ impl Effects<'_> {
                     match self.keyed_custom(mn, tdbs, &blocks, path, report) {
                         Some((key, attr)) => {
                             spec.attrs.insert(key.into(), attr);
+                            if mn == mesh_warp::PARAM {
+                                set(spec, mesh_warp::MESHES, mesh_warp::meshes(&blocks));
+                            }
                         }
                         None => {
                             if let Some(data) = blocks.first() {
@@ -3725,6 +3797,10 @@ impl Effects<'_> {
                 self.compositing(c, spec, path, report);
             } else if mn == puppet::GROUP || mn == paint::GROUP {
                 // `puppet::read`, `paint::read` have it.
+            } else if mn == roto::STROKES {
+                if items(c).iter().any(|(_, k)| k.is_list(b"tdgp")) {
+                    unsupported(report, path, Some(&mn), NOT_READ_YET);
+                }
             } else if c.is_list(b"tdgp") {
                 self.params(c, spec, path, written, report);
             } else if c.is_list(b"tdbs") {
@@ -3749,7 +3825,7 @@ impl Effects<'_> {
         raw_prop(tdbs).keys?;
         if matches!(
             mn,
-            "ADBE MESH WARP-0004" | "Cryptomatte-0001" | "EXtractoR-0013" | "ADBE Pro Levels2-0002"
+            "Cryptomatte-0001" | "EXtractoR-0013" | "ADBE Pro Levels2-0002"
         ) {
             return None;
         }
@@ -3764,6 +3840,7 @@ impl Effects<'_> {
                 }
                 "ADBE CurvesCustom-0001" => curve_points(d).map(Value::FloatList),
                 liquify::PARAM => liquify::grid(d, [self.size[0], self.size[1]]),
+                mesh_warp::PARAM => mesh_warp::grid(d),
                 "ADBE HUE SATURATION-0003" => (d.len() >= 180).then(|| {
                     Value::FloatList(
                         d[..180]
@@ -3809,10 +3886,10 @@ impl Effects<'_> {
                     unsupported(report, path, Some(mn), NOT_READ_YET);
                 }
             }
-            "ADBE MESH WARP-0004" => match mesh_warp::grid(data) {
+            mesh_warp::PARAM => match mesh_warp::grid(data) {
                 Some(grid) => {
-                    set(spec, "param:0004", Value::Bytes(grid.into()));
-                    set(spec, mesh_warp::AS_READ, Value::Bytes(data.to_vec().into()));
+                    set(spec, "param:0004", grid);
+                    set(spec, mesh_warp::MESHES, mesh_warp::meshes(&[data]));
                 }
                 None => unsupported(report, path, Some(mn), NOT_READ_YET),
             },
@@ -4266,7 +4343,7 @@ fn default_transform(
     }
     Some(match mn {
         "ADBE Anchor Point" => match (info.kind, source) {
-            ("solid" | "adjustment" | "footage" | "pre_comp", Some(src)) => {
+            ("solid" | "adjustment" | "footage" | "pre_comp", Some(src)) if !src.is_model() => {
                 let size = src
                     .footage
                     .as_ref()
@@ -4275,7 +4352,8 @@ fn default_transform(
                     .unwrap_or((0, 0));
                 center(size)
             }
-            // A null's default is its corner, unlike its solid's.
+            // A null's default is its corner, unlike its solid's; a 3D model's
+            // its own middle.
             _ => Value::Vec3([0.0; 3]),
         },
         "ADBE Position" => center(comp),

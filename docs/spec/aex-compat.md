@@ -219,9 +219,11 @@ ARCHITECTURE §15 要求 AE 插件优先进程外运行。19 的进程外模式�
 
 **安装位置**：Adobe 公共插件目录（与 Premiere、Media Encoder 共享；macOS 是 `/Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore/`，Windows 从注册表读路径）和 AE 自己的 `Plug-ins` 目录。AE 最多向下扫描 10 层，跳过名字以括号结尾的目录（以及 macOS 上以 `¬`、Windows 上以 `~` 开头的目录）。BAE 让用户自己添加扫描目录，不默认扫描 AE 安装目录里的 Adobe 第一方插件（L-30）；扫描在后台进行，不阻塞启动，结果按（路径、大小、修改时间、内容哈希、架构）缓存。
 
-Windows 上 AE 的位置依次看：`Program Files\Adobe`，安装程序写的 `SOFTWARE\Adobe\After Effects\<版本>\InstallPath`，`App Paths\AfterFX.exe` 和 `.aep` 的打开命令（没有用安装程序装的 AE 可能只有这两样）；一个在用的都没有时，再看各个硬盘的根目录、`Adobe`、`Program Files`、`Program Files\Adobe`。AE 不跟随 Windows 的快捷方式（`.lnk`），BAE 也不；符号链接和目录联接两边都跟随。
+Windows 上 AE 的位置依次看：`Program Files\Adobe`，安装程序写的 `SOFTWARE\Adobe\After Effects\<版本>\InstallPath`，`App Paths\AfterFX.exe` 和 `.aep` 的打开命令（没有用安装程序装的 AE 可能只有这两样）；一个在用的都没有时，再看各个硬盘的根目录、`Adobe`、`Program Files`、`Program Files\Adobe`。Windows 的快捷方式（`.lnk`）BAE 不跟随，依据是 AE 的开发文档（[Where Installers Should Put Plug-ins](https://ae-plugins.docsforadobe.dev/intro/where-installers-should-put-plug-ins/)：“macOS aliases are traversed, but Windows shortcuts are not”），没有在 AE 里实测。符号链接和目录联接 BAE 跟随。
 
-**没能启动的插件**：按文件记在 `aex-plugins.json` 里，下次启动排在最后再试一次，因为它缺的东西（运行库、旁边的 DLL、显卡驱动）那时可能有了。三种不自己再试，等用户点“重新查找”：缺的是 BAE 没有的 suite，用户关掉了插件自己的窗口（`GLOBAL_SETUP` 返回 512），上次占满了内存。连续三次启动都崩溃的也是。Windows 说找不到模块时，runner 读插件的导入表，逐个试，写明是哪几个 DLL。
+Mac 上的替身（AE 26.2.1 实测）：指向一个插件的、指向文件夹的，AE 都跟；那个文件夹里再有替身，也跟；替身指向的是另一个替身文件，就不跟了。停用看替身自己的名字，指向的文件夹叫“(…)”照样用。替身绕回上级时不会没完。指向的磁盘没接上时直接略过，不去挂载。同一个插件有两条路，只算一次。BAE 照这些做（`bae_platform::alias`、`scan::follow`），解析时不弹窗、不挂载；已经接上又不回答的服务器，所有替身合起来最多等 5 秒。
+
+**没能启动的插件**：按文件记在 `aex-plugins.json` 里，下次启动排在最后再试一次，因为它缺的东西（运行库、旁边的 DLL、显卡驱动）那时可能有了。三种不自己再试，等用户点“重新查找”：缺的是 BAE 没有的 suite，用户关掉了插件自己的窗口（`GLOBAL_SETUP` 返回 512），上次占满了内存。连续三次启动都崩溃的也是。读的时候一直没有回应的（等满 30 秒，后台读是 60 秒）不同：它可能在等授权或系统里卡住的服务，不怪它，所以记在 `silent` 里，以后每次启动都再试，永远不放弃，只是排在所有插件后面，谁也不用等它；只在第一次提示。Windows 说找不到模块时，runner 读插件的导入表，逐个试，写明是哪几个 DLL。
 
 附录 §2.1、§15。
 
@@ -257,6 +259,12 @@ runner 起停插件时另外守三条（2026-12-22）：
 - 用户播放、拖动、打字或滚动时不开始读下一个，停下 1 秒后继续（`bae_gpu::warm_up::user_is_busy`）。只移动鼠标不算。已经在读的那个会读完。
 - 打开的工程用到的插件排在最前面，播放时也读，用正常优先级（`PendingRegistrations::first`）；导入 `.aep` 时要用的由读工程的线程直接读。
 - 缓存里有的直接注册，不受上面限制。
+- 正在读的插件 3 秒几乎不占处理器（不到 1%）、又没有开窗口等用户，就当它卡住了：它自己照旧等到时限，但把位子让出来，另起一个接着读别的。最多为此多起两个；内存紧的时候（`bae_aex_host::memory::is_short`）不起。
+
+命令行不是都等整份清单（`bae_aex::Reading`）：
+
+- `bae render` 打开工程以后，只读工程用到、缓存里又没有的插件，别的不读；BAE 自己有的效果不算。插件叫什么名字，扫描文件时就知道了；文件里没写名字的那几个先启动一次问清楚，所以工程里的效果不会因为没等而变成“缺少插件”。
+- `bae mcp` 等要列出全部效果的，等全部读完；上次没有回应的那些不等，在后面接着读。
 
 附录 §2.2、§3、§4。
 
@@ -450,6 +458,8 @@ AEGP 不是效果，而是"插件版的脚本"：注册菜单命令、创建面�
 - Windows 上的按键：插件问的 `GetKeyState` 只知道自己线程的窗口收到的键，而键都进了 BAE 的窗口。所以它自己导入表里的 `GetKeyState` 换成我们的函数：BAE 在最前面时答现在真的按着哪些键，别的时候答系统的。不能用 `SetKeyboardState` 写进它的线程：插件的窗口挂在 BAE 主窗口下面以后，Windows 给两个线程用同一份按键状态（2026-12-29 用两个小程序验证过），写进去等于改了 BAE 的，刚按下的 Ctrl 可能被旧的状态盖掉。macOS 上插件直接问系统，不用管。
 - “主程序在哪”：插件会问系统自己的进程是从哪个文件启动的，再从那里去找 AE 的文件夹（FX Console 找动画预设；它还从文件夹名里去掉前六个字，不够六个字就报错）。所以留下来的通用插件，自己那张导入表里问这件事的一项（Windows 的 `GetModuleFileNameW/A`，macOS 的 `_NSGetExecutablePath`）换成我们的函数，答本机最新的 AE；没装 AE 就答 AE 2026 平常装在哪。只换它自己的，效果插件、给效果提供接口的通用插件、插件进程自己和别的库问到的还是真的（`stay/program.rs`，来自 #2839）。
 - 空闲时间里可以加效果、删、复制、排序、开关（`AEGP_ApplyEffect` 等），读写效果的参数和表达式：都经 BAE 的脚本，能撤销。它自己的窗口在响应按键时也算空闲时间。
+- 语言和效果名：AE 26.2.1 中文版（Mac，用自己写的小插件读的原始字节）对 `PF_AppGetLanguage` 答 `zh_CN`，`AEGP_GetEffectName`、`AEGP_GetEffectCategory` 给中文名，编码是 GB 2312，不是 UTF-8。常驻的插件先问语言，再按它决定怎么读名字，所以三样要一起对：BAE 的界面是中文时，对常驻插件照 AE 中文版答；是英文时答 `en_US` 和英文名。BAE 在 Mac 上写出来的字节和 AE 的 795 个名字逐个相同；有字写不出来的名字（第三方插件）整个换成匹配名；类别，和连匹配名都写不出来的，只留 ASCII 的字。不出问号。AE 藏起来的旧效果在 `_Obsolete` 类里，BAE 也这样说，FX Console 靠它不列。效果插件不变，永远听到英文。没量过的：Windows 上的 AE 中文版，和日文、英文系统配中文版 AE。
+- **菜单里点的先做完，再回答插件**：Windows 上插件可以拿到主窗口的菜单栏，按名字找到一项，用 `SendMessage(WM_COMMAND)` 点它；在 AE 里消息一回来，这一项就做完了。FX Console 加效果就是这样：点“效果”菜单里的那一项，数图层上的效果，没多出来才自己调 `AEGP_ApplyEffect`。BAE 的菜单命令要排队，还要等下一帧才真正改工程，所以有插件的脚本在等时，`Shell::finish_for_plug_ins` 先把排着的做完，不等画面（2026-12-29；0.2.7 的英文界面因此一次加上两个效果，中文界面因为菜单里的名字对不上，正好没事）。macOS 版 FX Console 不点菜单。
 - 几个图层一起选中时，比 AE 多做一步：AE 对“当前图层”（`AEGP_GetActiveLayer`）答空，只问这一个函数的插件就什么都不做（FX Console 写“No layer is selected.”；AE 26.2.1 上用鼠标、键盘 8 种选法都试过）。BAE 对常驻的插件答最先选中、又能加效果的那个；它往这个图层加效果时，别的选中图层也加（摄像机、灯光、锁住的跳过），以后它改这份效果的参数、开关、删除，别的也跟着，都是一步撤销。插件自己问过选中的图层（`AEGP_GetNewCollectionFromCompSelection`）的，照 AE 答。效果插件问时永远照 AE。没跟着的：调次序、复制。
 - 屏幕缩放：它的进程和 AE 一样声明按每个屏幕自己的像素算（per-monitor v2），不然 Windows 把它说的大小再放大一次。只给常驻插件的进程开，别的插件进程还没有。
 - 它崩了只停它自己，状态栏提示一次，这次不再启动；连着三次启动都很快崩掉的，等它或 BAE 更新了再试。
@@ -486,11 +496,11 @@ AEGP 不是效果，而是"插件版的脚本"：注册菜单命令、创建面�
 
 [`plugin-interface.tsv`](../reference/ae/plugin-interface.tsv) 是总表：接口里的每一样（suite 的每个函数、回调、命令、参数类型和标志、`out_flags`、事件、传来传去的结构里的每个字段）一行，写明 BAE 怎么回应（做了、一半、和 AE 不同、假装成功、没做、AE 自己也不给）、代码在哪、有没有测试、和 AE 26.2.1 比过没有。[`aex-interface.tsv`](aex-interface.tsv) 只有 AE 的名字，分到每个版本，SDK 不换就不变。
 
-2026-12-27 的条数（1697 条，和 AE 26.2.1 比过的 387 条）：
+2026-12-29 的条数（1697 条，和 AE 26.2.1 比过的 418 条）：
 
 | 类 | 做了 | 一半 | 和 AE 不同 | 假装成功 | 没做 | AE 也不给 |
 |---|---|---|---|---|---|---|
-| suite 函数（最新版本） | 496 | 120 | 7 | 26 | 349 | 68 |
+| suite 函数（最新版本） | 527 | 121 | 7 | 26 | 317 | 68 |
 | 命令 | 21 | 4 | | | 4 | |
 | 参数类型和标志 | 39 | 1 | | 1 | 2 | |
 | `out_flags`、`out_flags2`、`in_flags` | 46 | | | 7 | 5 | |
@@ -498,16 +508,18 @@ AEGP 不是效果，而是"插件版的脚本"：注册菜单命令、创建面�
 | 回调 | 136 | 2 | 1 | | 1 | |
 | 结构字段 | 235 | | | | 78 | |
 | 其余 | 20 | 4 | | | 8 | |
-| 合计 | 1001 | 131 | 8 | 34 | 455 | 68 |
+| 合计 | 1032 | 132 | 8 | 34 | 423 | 68 |
 
 - 改了函数，就改 `gen/answers.tsv` 里它那一行（回应不完整的才要写），再按 `gen/table.py` 文件头上的三步重做总表。
 - 用户发来日志时，`gen/from_log.py <日志>` 把里面“要了没有的”对到总表上：是哪个插件、要的是哪一样、现在是什么状态。
 - **考官。**`examples/examiner` 是自己写的一个插件，把接口里问得到的都问一遍，答案一行一条写进文件；`tools/aex-examiner/run.py` 让它在 AE 里（macOS，不开窗口）和 BAE 里各问一次，场景是同一个脚本 `scene.js`。AE 26.2.1 的答案存在 `tests/examiner/ae-26.2.1.tsv`，以后只重跑 BAE：`run.py bae` 问脚本里和画帧时的，`run.py used` 问“用户改了参数”时的（那时插件能跑脚本、能改工程），`run.py diff` 说哪里不一样。看过、决定不改的写在 `known.tsv`，每条一句原因，`diff` 单独数。
 - 考官量出来、文档里没有的几条规矩：画帧时改工程一律答“工程现在不许改”（`A_Err_CONST_PROJECT_MODIFICATION`），用户在点插件时才许改，改完当场读得到；`SEQUENCE_SETUP` 时已经问得到合成和里面的图层；问别的时间的镜头、图层、蒙版、文字，答的是那个时间的；同一个图层永远是同一个句柄；没有合成打开时，时间写成空的字。
+- 形状图层、文字图层上的效果画在合成那么大的画面里：`PF Path Query` / `PF Path Data` 答的蒙版是它在这张画面里的位置，跟着分辨率缩；`AEGP Stream` / `AEGP Mask Outline` 答的是图层自己的坐标，永远是全分辨率（AE 26.2.1，考官的 `shaped` 场景）。
 - `crates/bae-aex-runner/gen/interface.py` 生成 `aex-interface.tsv`，另写一份带“BAE 有没有”（`yes`、`no`；`no suite` 是整个 suite 都不给）和“结果写在哪”两列的到 `target/aex-interface-bae.tsv`，用法写在文件头上。加函数、改函数都不用动表。
 - 量过的手工记在 `gen/measured.tsv`：量一条记一条，按字母顺序放，写明 AE 的规则在哪里。测试 `what_was_compared_is_there` 会查名字对不对、BAE 是不是真有。
 - 字段、标志、命令的“有”只看代码里用没用到这个名字，偏宽；以探针插件量的为准。
 - AE（26.2.1）只给它有的 suite 和版本：用自己的探针插件问遍接口里的每个名字和第 1 到 40 版，AE 给的写在 `crates/bae-aex-runner/src/ae_suites.rs`，BAE 照这张表给，多一个少一个都不行（测试 `suites_are_given_as_ae_gives_them`）。不给时的错误码是 `S!Fd`。表里有而 BAE 还没有函数的 suite 也给：插件拿得到，只有真的调用那个函数时才得到“没有这个回调”，日志里有函数名。Premiere 才有的几个（`PF Utility Suite`、`PF Source Settings Suite`、`PF Transition Suite`、`PF Background Frame Suite`）和 `PF Pixel Format Suite`、`PF Cache On Load Suite` 在 AE 里不给，BAE 也不给。
+- 同一个函数，老版本里的参数常常不一样：名字从一个字节的文字变成 UTF-16，标记从四段定长的文字变成句柄，集合里的一项多了一个字段，有的函数少一个参数。`suite_table.rs` 带着每一版每个函数的参数形状（几个、各多大、是不是小数），测试 `a_versions_functions_take_what_they_take_in_ae` 拿它和 BAE 放进表里的函数对，形状不一样就报错。文字是哪种编码、句柄里装什么，形状看不出来，要看公开绑定里参数的名字，再用考官第 27 问在 AE 里问。
 
 ### 3.17 插件慢的时候：先找瓶颈，修不了再由 BAE 画
 

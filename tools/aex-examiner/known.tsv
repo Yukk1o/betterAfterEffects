@@ -30,3 +30,7 @@ AEGP Register Suite version 	a table of its own
 DRAWBOT Surface Suite version 2	two functions of it do the same
 in_data->utils get_platform_data 6 	only on a Mac
 AEGP (Footage|Item|Keyframe|Render Options) Suite .*\[USER_CHANGED_PARAM 2\d\]	what is outside of the frame: not there yet
+extra checkout_layer_pixels of the input .*RENDER [36] 	AE says a pixel aspect of 0/0 for a part of the layer
+PF Path Data Suite PF_PathGetName 	the name as BAE writes it in the project; AE's is in the program's language
+AEGP Render Suite AEGP_IsItemWorthwhileToRender 	AE without a window has no frames to keep, and says error 1
+AEGP Comp Suite (\d+ AEGP_GetNewCollectionFromCompSelection|26 the selection after \d+) 	in BAE the comp that is open has a selection, no other

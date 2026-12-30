@@ -251,7 +251,9 @@ impl Panel for AudioPanel {
                 common::Num::None => {}
                 common::Num::Typing => edit = common::Edit::Typing,
                 common::Num::Live(x) => edit = common::Edit::Live(to(x)),
-                common::Num::Commit(x) => edit = common::Edit::Commit(to(x)),
+                common::Num::Commit(x) | common::Num::Typed(x) => {
+                    edit = common::Edit::Commit(to(x));
+                }
             }
         };
         let names = [tr("Left"), tr("Left and Right"), tr("Right")];

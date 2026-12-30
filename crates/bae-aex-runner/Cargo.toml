@@ -75,6 +75,10 @@ name = "takes_memory"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "sleeps"
+crate-type = ["cdylib"]
+
+[[example]]
 name = "asks_for_suites"
 crate-type = ["cdylib"]
 

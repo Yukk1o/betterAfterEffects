@@ -32,7 +32,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.2.7"
+version = "0.2.11"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -354,6 +354,10 @@ incremental = false
 # the link optimizes all of them together, as the binary's package says. At "s"
 # (0.2.0) no loop of any crate was vectorized: decoding, evaluation, encoding. 2 has
 # all of what 3 gains here and is 1 MiB smaller; crates with "s" below stay small.
+# "z" where nobody waits for the CPU: a click, a menu, the command line, an agent. On ARM what is
+# written again and again in such functions is moved into one that all of them call. Not what runs in
+# every frame, reads and saves projects or computes: "s", or 3. (Measured on a Mac at "z", against
+# "s": a large .aep opens 12 % and saves 18 % slower, a long script takes 31 % longer.)
 # `strip = true` again: an override of the binary's own package resets `strip`, and
 # the release bae came out unstripped (+10 MB). (2026-12-20 size cleanup.)
 [profile.release.package.bae]
@@ -362,11 +366,11 @@ strip = true
 # BAE's windows, files, documents and command line (apps/bae/src). `bae` itself is only its
 # `main`: its level is that of the last optimization, of the whole program.
 [profile.release.package.bae-shell]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.bae-ui]
 opt-level = "s"
 [profile.release.package.bae-agent]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.bae-ui-motion]
 opt-level = "s"
 [profile.release.package.bae-motion]
@@ -381,9 +385,9 @@ opt-level = "s"
 [profile.release.package.bae-effects]
 opt-level = "s"
 [profile.release.package.bae-platform]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.bae-update]
-opt-level = "s"
+opt-level = "z"
 # Preferences: schema, validation and storage, read once per change.
 [profile.release.package.bae-prefs]
 opt-level = "s"
@@ -393,7 +397,7 @@ opt-level = "s"
 [profile.release.package.bae-actions]
 opt-level = "s"
 [profile.release.package.bae-import]
-opt-level = "s"
+opt-level = "z"
 # Installing plug-ins and their market: files and network, once per click.
 [profile.release.package.bae-market]
 opt-level = "z"
@@ -419,33 +423,33 @@ opt-level = "s"
 [profile.release.package.bae-interop-ae]
 opt-level = "s"
 [profile.release.package.bae-package]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.bae-sync]
 opt-level = "s"
 # The Version History panel (UI, like bae-ui). Not bae-interop-ai or bae-interop-psd:
 # measured larger at "s" (+87 KB, +25 KB). (2026-12-19 size cleanup.)
 [profile.release.package.bae-ui-collab]
-opt-level = "s"
+opt-level = "z"
 # ExtendScript, the language of AE scripts (.jsx / .jsxbin): only bae-script runs it,
 # one script per user action, like bae-script itself. AE expressions do not go through it.
 [profile.release.package.bae-extendscript]
 opt-level = "s"
 [profile.release.package.rmcp]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.tokio]
 opt-level = "s"
 [profile.release.package.tokio-util]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.chrono]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.clap]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.clap_builder]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.clap_lex]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.schemars]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.serde_json]
 opt-level = "s"
 [profile.release.package.zip]
@@ -457,27 +461,27 @@ opt-level = "s"
 # CEP panels: the bridge answers a page's calls, the system WebView renders;
 # nothing here is per frame.
 [profile.release.package.bae-cep]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.wry]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.webview2-com]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.webview2-com-sys]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.cookie]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.time]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.muda]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.arboard]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.webbrowser]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.url]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.idna]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.icu_collections]
 opt-level = "s"
 [profile.release.package.icu_normalizer]
@@ -489,11 +493,11 @@ opt-level = "s"
 [profile.release.package.tracing-subscriber]
 opt-level = "s"
 [profile.release.package.directories]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.futures-util]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.futures-executor]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.sha2]
 opt-level = "s"
 [profile.release.package.unicode-normalization]
@@ -517,11 +521,11 @@ opt-level = "s"
 [profile.release.package.roxmltree]
 opt-level = "s"
 [profile.release.package.http]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.tungstenite]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.rfd]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.codespan-reporting]
 opt-level = "s"
 [profile.release.package.image]

@@ -11,11 +11,13 @@
 //!   emergency-save callbacks so the user's project survives a crash.
 //! * [`single_instance`] — one GUI instance per user.
 //! * [`settings`] — versioned JSON settings files with migration and atomic writes.
+//! * [`alias`] — what Finder's aliases stand for.
 //! * [`background`] — whether work goes on that would be lost if the program ended now.
 //! * [`cli`] — the `bae` command line with an extensible subcommand registry.
 //! * [`clipboard`] — vector artwork other programs copied.
 //! * [`console`] — Windows console attachment for the GUI-subsystem binary.
 
+pub mod alias;
 mod awake;
 pub mod background;
 pub mod cli;
@@ -24,6 +26,7 @@ pub mod clipboard;
 pub mod code_page;
 pub mod console;
 pub mod crash;
+pub mod curl;
 pub mod dirs;
 pub mod disk;
 pub mod links;

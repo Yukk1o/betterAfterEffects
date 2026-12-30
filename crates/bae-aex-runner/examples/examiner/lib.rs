@@ -11,6 +11,7 @@ mod library;
 mod log;
 mod markers;
 mod moments;
+mod old;
 mod pixels;
 mod project;
 mod small;
@@ -28,6 +29,8 @@ static BASIC: AtomicPtr<ae::SPBasicSuite> = AtomicPtr::new(std::ptr::null_mut())
 
 const CASE: usize = 1;
 const DO: usize = 2;
+/// One of the layer's masks.
+const PATH: usize = 3;
 
 /// One call of the host's.
 pub struct Ask {
@@ -143,6 +146,11 @@ macro_rules! call {
 fn ask(a: &Ask) {
     // SAFETY: the host's structs and suites, as their bindings say.
     unsafe {
+        // (By then all the others were asked often enough.)
+        if a.is("USER_CHANGED_PARAM 27") {
+            old::ask(a);
+            return log::at("done");
+        }
         small::ask(a);
         markers::ask(a);
         pixels::ask(a);
@@ -224,6 +232,20 @@ unsafe fn slider(i: &ae::PF_InData, id: usize, name: &CStr, flags: i32) {
     }
 }
 
+/// A parameter for one of the layer's masks.
+unsafe fn mask(i: &ae::PF_InData, id: usize, name: &CStr) {
+    // SAFETY: all-zero is a definition: no mask to begin with.
+    unsafe {
+        let mut def: ae::PF_ParamDef = std::mem::zeroed();
+        def.uu.id = id as _;
+        def.param_type = ae::PF_Param_PATH as _;
+        for (to, from) in def.name_do_not_use_directly.iter_mut().zip(name.to_bytes()) {
+            *to = *from as _;
+        }
+        i.inter.add_param.expect("a host has it")(i.effect_ref, -1, &mut def);
+    }
+}
+
 /// Slider `index` now.
 unsafe fn value(i: &ae::PF_InData, index: usize) -> i32 {
     // SAFETY: all-zero is a definition for the host to fill in; it is given back.
@@ -278,7 +300,8 @@ unsafe fn command(
             c if c == ae::PF_Cmd_PARAMS_SETUP as u32 => {
                 slider(i, CASE, c"Case", 0);
                 slider(i, DO, c"Do", ae::PF_ParamFlag_SUPERVISE as i32);
-                o.num_params = 3;
+                mask(i, PATH, c"Path");
+                o.num_params = 4;
                 return 0;
             }
             c if c == ae::PF_Cmd_SEQUENCE_SETUP as u32 => "SEQUENCE_SETUP".to_owned(),

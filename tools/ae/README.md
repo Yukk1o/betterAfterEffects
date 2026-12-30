@@ -51,7 +51,7 @@ tools/ae/ae_script --plug-ins <文件夹> script.jsx    # 这个 AE 另外带上
 | AE 被结束后一直不消失，`ps` 里状态是 `UE`；`aectl status` 仍说在运行，脚本全部超时，新的 AE 也起不来（2026-12-19） | AE 被杀时，Adobe 的崩溃报告程序（`AdobeCrashReport -p <AE 的 pid>`）已经挂在它上面等人点窗口，被杀的 AE 只能停在退出状态 | 状态带 `E`（正在退出）的 AE 不算在运行，`status` 在 `exiting` 里列出它；结束 AE 之后，把挂在它上面的崩溃报告程序也结束（先 TERM，一秒后 KILL），再等 AE 真正消失；`start` 先这样清掉正在退出的 AE。最多等 20 秒（`BAE_AE_EXIT_WAIT`），等不到就报错，写明 AE 的状态，不会无限等 |
 | 需要"允许脚本写入文件和访问网络" | 偏好 `Pref_SCRIPTING_FILE_NETWORK_SECURITY` | AE 关着的时候由 `aectl install` 打开（会先备份） |
 
-检测卡死不需要辅助功能权限：用 `sample <pid>` 读主线程调用栈。对话框原文取自 AE 的 Sentry breadcrumb（`AEErrorDialog`）。每次恢复前，现场都会存到 `/private/tmp/bae-ae-automation/recoveries/`。
+检测卡死不需要辅助功能权限：用 `sample <pid>` 读主线程调用栈。`sample` 自己也会坏：2026-12-28 整台 Mac 上它对任何进程都不返回，要重启才好。所以只等它 5 秒，不返回就结束它，一分钟内不再试，改成问 AE 一个不跑脚本的小问题（版本号）：答得上来就当它空着，答不上来就不递脚本。这段时间里对话框认不出来，要等到 `--timeout` 才按卡死处理。对话框原文取自 AE 的 Sentry breadcrumb（`AEErrorDialog`）。每次恢复前，现场都会存到 `/private/tmp/bae-ae-automation/recoveries/`。
 
 ## 已知问题
 

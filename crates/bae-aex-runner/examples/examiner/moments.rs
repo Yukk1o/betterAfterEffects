@@ -1,5 +1,6 @@
 //! What the comp is at other times than the frame's: layers with expressions, a mask, a
-//! text and a camera that move (the scene `moving`, case 3).
+//! text and a camera that move (the scene `moving`, case 3). And the paths of a shape layer
+//! with a mask, of which a parameter of the effect has one (`shaped`, case 6).
 
 use std::mem::zeroed;
 
@@ -19,6 +20,13 @@ pub unsafe fn ask(a: &Ask) {
             layers(a);
             masks(a);
             camera(a);
+        }
+    }
+    if a.is("SMART_RENDER 6") {
+        // SAFETY: as the caller says.
+        unsafe {
+            masks(a);
+            shaped(a);
         }
     }
 }
@@ -221,5 +229,140 @@ unsafe fn camera(a: &Ask) {
                 format!("{zoom:.3} {width} {height} {}", matrix(&m)),
             );
         }
+    }
+}
+
+/// What an effect that draws along a path asks: which one its parameter has, what that is, the
+/// same of the layer's masks, and where the picture it draws in is.
+unsafe fn shaped(a: &Ask) {
+    const P: &str = "PF Path Data Suite";
+    const M: &str = "AEGP Layer Mask Suite";
+    // SAFETY: the host's suites, structs and handles; out values are locals.
+    unsafe {
+        let i = &*a.i;
+        let mut def: ae::PF_ParamDef = zeroed();
+        let out = i.inter.checkout_param.expect("a host has it");
+        let (time, step, scale) = (i.current_time, i.time_step, i.time_scale);
+        let e = out(i.effect_ref, crate::PATH as _, time, step, scale, &mut def);
+        let id = def.u.path_d.path_id;
+        a.note(
+            "in_data",
+            "a path parameter",
+            e as i32,
+            format!("{} default {}", id != 0, def.u.path_d.dephault),
+        );
+        a.note(
+            "in_data",
+            "the picture",
+            0,
+            format!(
+                "{}x{} hint {} {} {} {} origin {} {} source {} {} scale {}/{}",
+                i.width,
+                i.height,
+                i.extent_hint.left,
+                i.extent_hint.top,
+                i.extent_hint.right,
+                i.extent_hint.bottom,
+                i.output_origin_x,
+                i.output_origin_y,
+                i.pre_effect_source_origin_x,
+                i.pre_effect_source_origin_y,
+                i.downsample_x.num,
+                i.downsample_x.den
+            ),
+        );
+        let data: Option<&ae::PF_PathDataSuite1> =
+            a.suite(ae::kPFPathDataSuite, ae::kPFPathDataSuiteVersion1 as u32);
+        let paths: Option<&ae::PF_PathQuerySuite1> =
+            a.suite(ae::kPFPathQuerySuite, ae::kPFPathQuerySuiteVersion1 as u32);
+        if let (Some(d), Some(q)) = (data, paths) {
+            let mut p = std::ptr::null_mut();
+            let e = call!(
+                q,
+                PF_CheckoutPath(i.effect_ref, id, time, step, scale, &mut p)
+            );
+            a.note(
+                "PF Path Query Suite",
+                "PF_CheckoutPath of the parameter",
+                e,
+                path(a, p),
+            );
+            if !p.is_null() {
+                call!(q, PF_CheckinPath(i.effect_ref, id, 0, p));
+            }
+            let (mut inverted, mut mode, mut name) = (9, -7, [0 as std::ffi::c_char; 256]);
+            let e = call!(d, PF_PathIsInverted(i.effect_ref, id, &mut inverted));
+            a.note(P, "PF_PathIsInverted", e, inverted);
+            let e = call!(d, PF_PathGetMaskMode(i.effect_ref, id, &mut mode));
+            a.note(P, "PF_PathGetMaskMode", e, mode);
+            let e = call!(
+                d,
+                PF_PathGetName(i.effect_ref, id, name.as_mut_ptr().cast())
+            );
+            let name = std::ffi::CStr::from_ptr(name.as_ptr());
+            a.note(P, "PF_PathGetName", e, name.to_string_lossy());
+        }
+        i.inter.checkin_param.expect("a host has it")(i.effect_ref, &mut def);
+
+        let own: Option<&ae::AEGP_PFInterfaceSuite1> = a.suite(ae::kAEGPPFInterfaceSuite, 1);
+        let masks: Option<&ae::AEGP_MaskSuite6> =
+            a.suite(ae::kAEGPMaskSuite, ae::kAEGPMaskSuiteVersion6 as u32);
+        let streams: Option<&ae::AEGP_StreamSuite6> =
+            a.suite(ae::kAEGPStreamSuite, ae::kAEGPStreamSuiteVersion6 as u32);
+        let outlines: Option<&ae::AEGP_MaskOutlineSuite3> = a.suite(
+            ae::kAEGPMaskOutlineSuite,
+            ae::kAEGPMaskOutlineSuiteVersion3 as u32,
+        );
+        let (Some(own), Some(m), Some(s), Some(o)) = (own, masks, streams, outlines) else {
+            return;
+        };
+        let (mut layer, mut n) = (std::ptr::null_mut(), -7);
+        call!(own, AEGP_GetEffectLayer(i.effect_ref, &mut layer));
+        let e = call!(m, AEGP_GetLayerNumMasks(layer, &mut n));
+        a.note(M, "AEGP_GetLayerNumMasks of a shape layer", e, n);
+        let (mut mask, mut its, mut h) = (std::ptr::null_mut(), 0, std::ptr::null_mut());
+        call!(m, AEGP_GetLayerMaskByIndex(layer, 0, &mut mask));
+        if mask.is_null() {
+            return;
+        }
+        let e = call!(m, AEGP_GetMaskID(mask, &mut its));
+        a.note(M, "AEGP_GetMaskID", e, i64::from(its) == i64::from(id));
+        let which = ae::AEGP_MaskStream_OUTLINE as u32;
+        let e = call!(s, AEGP_GetNewMaskStream(a.id(), mask, which as _, &mut h));
+        a.note(
+            "AEGP Stream Suite",
+            "AEGP_GetNewMaskStream",
+            e,
+            !h.is_null(),
+        );
+        if !h.is_null() {
+            let mut v: ae::AEGP_StreamValue2 = zeroed();
+            let mode = ae::AEGP_LTimeMode_CompTime as ae::AEGP_LTimeMode;
+            let now = ae::A_Time {
+                value: now(a),
+                scale: 100,
+            };
+            let e = call!(s, AEGP_GetNewStreamValue(a.id(), h, mode, &now, 0, &mut v));
+            let mut said = String::new();
+            if e == 0 {
+                let mut n = -7;
+                call!(o, AEGP_GetMaskOutlineNumSegments(v.val.mask, &mut n));
+                said = format!("{n}:");
+                for at in 0..n.min(6) {
+                    let mut p: ae::AEGP_MaskVertex = zeroed();
+                    call!(o, AEGP_GetMaskOutlineVertexInfo(v.val.mask, at, &mut p));
+                    said += &format!(" {:.2},{:.2}", p.x, p.y);
+                }
+                call!(s, AEGP_DisposeStreamValue(&mut v));
+            }
+            a.note(
+                "AEGP Stream Suite",
+                "the outline of a shape layer's mask",
+                e,
+                said,
+            );
+            call!(s, AEGP_DisposeStream(h));
+        }
+        call!(m, AEGP_DisposeMask(mask));
     }
 }

@@ -2111,6 +2111,15 @@ impl AexEffect {
                 .iter()
                 .map(|m| self.moment(params, m))
                 .collect(),
+            // Of what an effect before drew around the layer AE 26.2.1 names all, whatever
+            // part shows; of a layer with a mask only what that leaves, which is what it gets.
+            all: (params.input_all)
+                .filter(|all| {
+                    let layer = Self::whole_input(params);
+                    let grown = || all.intersect(&layer) != *all;
+                    self.goes_by_all() && (params.layer_adjustment || grown())
+                })
+                .map(|all| [all.x0, all.y0, all.x1, all.y1]),
         }
     }
 
@@ -2674,6 +2683,7 @@ impl AexEffect {
                 kind: match l.facts.as_deref().map(|f| f.kind.as_str()) {
                     Some("camera") => LayerKind::Camera,
                     Some("light") => LayerKind::Light,
+                    None if l.sound => LayerKind::Sound,
                     _ => kind_of(l.kind),
                 },
                 to_world: placed.then(|| l.world.to_cols_array_2d()),
@@ -4436,6 +4446,11 @@ impl Effect for AexEffect {
     /// Pixel Sorter sorts and S_FilmEffect grains just what it is asked for.
     fn beyond_seen(&self) -> f64 {
         0.1
+    }
+
+    /// A SmartFX plug-in is told how large the layer is and gets what it asked for of it.
+    fn goes_by_all(&self) -> bool {
+        self.caps.smart_render
     }
 
     /// Plug-ins may ask where their layer is (AEGP_GetLayerToWorldXform):

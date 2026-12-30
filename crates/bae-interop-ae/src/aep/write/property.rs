@@ -62,6 +62,10 @@ pub(super) const PAINT_POINT: u8 = 0x85;
 pub(super) const PAINT_PAIR: u8 = 0x86;
 pub(super) const PAINT_SPAN: u8 = 0x87;
 
+/// What the match names of a text animator's font axes begin with (AE 26): two numbers, the axis'
+/// and which axis it is. BAE keeps them.
+pub(in crate::aep) const FONT_AXIS: &str = "ADBE Text VF Axis";
+
 /// An effect parameter's (or a layer style property's) kind, slider range
 /// and its layer's aspect (`Chunks::numeric_as`).
 pub(super) type Look = (u8, Option<(f64, f64)>, f64);
@@ -362,6 +366,8 @@ impl Chunks {
                 (-32000f64, 32000f64)
             } else if mn.ends_with("Opacity") || mn.contains("-000") {
                 (0., 100.)
+            } else if mn.starts_with(FONT_AXIS) {
+                (0., 1000.)
             } else {
                 (0., 0.)
             };

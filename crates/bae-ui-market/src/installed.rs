@@ -7,8 +7,9 @@ use bae_ui::theme::{self, color};
 use bae_ui::{Accessible as _, dialog, tr, widgets};
 use egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
-use crate::cards::{Offer, empty, offer, offer_button, strip_with_button};
+use crate::cards::{Offer, TOO_SLOW, empty, offer, offer_button, strip_with_button};
 use crate::panel::{MarketPanel, PAD, name_of};
+use crate::place;
 use crate::service::Service;
 
 const ROW_H: f32 = 62.0;
@@ -107,7 +108,10 @@ impl MarketPanel {
         if switch.clicked() {
             service.enable(id, on);
         }
-        self.remove_ui(&mut row, service, id, name);
+        // (What came with BAE is only switched off.)
+        if !plugin.built_in {
+            self.remove_ui(&mut row, service, id, name);
+        }
         // (Whoever went back can have the newer one again: where it is offered as an update, by that.)
         let offered = service.state().update(id).map(|u| u.version.clone());
         let before = plugin.record.before.as_ref();
@@ -151,6 +155,7 @@ impl MarketPanel {
         let failed = service.state().failed.get(id).cloned();
         let (about, ink) = match failed.or(moved.map(|(_, said)| said)) {
             Some(problem) => (problem, color::TRAFFIC_CLOSE),
+            None if plugin.too_slow => (tr(TOO_SLOW).to_owned(), color::TRAFFIC_CLOSE),
             None => (about(service, plugin), color::TEXT_DIM),
         };
         widgets::clipped_text(p, line(9.0), &about, theme::body(), ink, room);
@@ -196,6 +201,9 @@ fn about(service: &Service, plugin: &Installed) -> String {
     if !authors.is_empty() {
         parts.push(authors.join(", "));
     }
+    if plugin.built_in {
+        parts.push(tr("Comes with BAE").to_owned());
+    }
     match &plugin.record.origin {
         Origin::File => parts.push(tr("from a file").to_owned()),
         Origin::GitHub { repository, .. } => parts.push(format!("GitHub: {repository}")),
@@ -203,6 +211,8 @@ fn about(service: &Service, plugin: &Installed) -> String {
     }
     if !plugin.enabled {
         parts.push(tr("Disabled").to_owned());
+    } else if let Some((at, _)) = place::together(plugin, &place::places(plugin)) {
+        parts.push(at);
     }
     parts.join(" · ")
 }

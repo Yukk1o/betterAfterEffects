@@ -229,10 +229,28 @@ pub struct Again {
 }
 
 impl Again {
+    /// Both the initial registration and searches from Preferences hold
+    /// this lock. The panel must never wait for the scanner.
+    pub fn scanning(&self) -> bool {
+        self.turn.is_locked()
+    }
+
+    fn while_scanning<T>(&self, scan: impl FnOnce() -> T) -> T {
+        let turn = self.turn.lock();
+        bae_gpu::warm_up::request_redraw();
+        let result = scan();
+        drop(turn);
+        bae_gpu::warm_up::request_redraw();
+        result
+    }
+
     /// Registers what is new or another version and takes away what is gone; the rest is left as
     /// it is, the open project goes on with it. Reads new plug-ins: off the UI thread.
     pub fn search(&self) -> catalog::Changes {
-        let _turn = self.turn.lock();
+        self.while_scanning(|| self.search_again())
+    }
+
+    fn search_again(&self) -> catalog::Changes {
         let (found, gone) = (self.packages).search_again(&bae_plugin::plugin_dirs(&self.dirs));
         let cache = catalog::CacheFile::new(self.dirs.cache.join("aex-plugins.json"));
         let folders = searched(&self.dirs);
@@ -251,11 +269,22 @@ impl Again {
     }
 }
 
-/// Registers the installed AE effects: in the background for the app
-/// (startup must not wait for plug-ins to be described), before returning
-/// with `wait` (a command-line render needs them). Needs the plugin runtime
-/// and the app's folders in the resources.
-pub fn load_installed(app: &mut bae_app::App, wait: bool) {
+/// When the installed AE plug-ins are read that are not known from an earlier start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// In the background, for the window: startup does not wait for them.
+    InBackground,
+    /// Before [`load_installed`] returns, for who wants to know of all. (Those that did not
+    /// answer the last time go on after that.)
+    First,
+    /// Only when somebody asks for one ([`bae_app::PendingRegistrations::resolve`]): for a
+    /// command that knows which ones it needs.
+    AsAsked,
+}
+
+/// Registers the installed AE effects, reading the plug-ins as `reading` says. Needs the
+/// plugin runtime and the app's folders in the resources.
+pub fn load_installed(app: &mut bae_app::App, reading: Reading) {
     // The frame passes compile at startup, not on the first plug-in frame.
     let owner = bae_app::Owner::plugin(catalog::OWNER);
     let _ = app.registry::<dyn bae_gpu::warm_up::WarmUp>().register_arc(
@@ -299,23 +328,26 @@ pub fn load_installed(app: &mut bae_app::App, wait: bool) {
         turn: Arc::default(),
     };
     app.insert_resource(again.clone());
-    if !wait {
-        app.insert_resource(catalog::SaveOnExit(cache.clone()));
+    app.insert_resource(catalog::SaveOnExit(cache.clone()));
+    let in_window = reading == Reading::InBackground;
+    let (pending, mut registering) = bae_app::PendingRegistrations::start();
+    if reading == Reading::AsAsked {
+        registering = registering.as_asked();
     }
-    let (pending, registering) = bae_app::PendingRegistrations::start();
     let register = move || {
-        let _turn = again.turn.lock();
-        let folders = searched(&dirs);
-        let done = catalog::register_first(
-            &registries,
-            &notices,
-            &runner,
-            &cache,
-            &folders,
-            registering,
-            !wait,
-            &again.known,
-        );
+        let done = again.while_scanning(|| {
+            let folders = searched(&dirs);
+            catalog::register_first(
+                &registries,
+                &notices,
+                &runner,
+                &cache,
+                &folders,
+                registering,
+                in_window,
+                &again.known,
+            )
+        });
         for p in &done.problems {
             tracing::info!("AE plug-in not loaded: {p}");
         }
@@ -326,22 +358,23 @@ pub fn load_installed(app: &mut bae_app::App, wait: bool) {
                 done.from_ae.join(", ")
             );
         }
-        if !wait {
+        if in_window {
             stay::start(done.general, &runner, &stays, &notices);
         }
     };
-    if wait {
-        register();
-        return;
+    if in_window {
+        bae_aex_host::windows::watch(bae_gpu::warm_up::request_redraw);
     }
-    bae_aex_host::windows::watch(bae_gpu::warm_up::request_redraw);
     pending.publish();
-    app.insert_resource(pending);
+    app.insert_resource(pending.clone());
     if let Err(e) = std::thread::Builder::new()
         .name("bae-aex-scan".into())
         .spawn(register)
     {
         tracing::warn!("AE plug-ins are not loaded: {e}");
+    }
+    if reading == Reading::First {
+        pending.settled();
     }
 }
 

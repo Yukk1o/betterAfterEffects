@@ -33,6 +33,9 @@ pub struct StatusInfo {
     pub notice_at: Option<std::time::Instant>,
     /// The notice's action, a link after its text ([`edit_notice_action`]).
     pub notice_action: Option<NoticeAction>,
+    /// Optional secondary dismiss action (for example, closing a persistent
+    /// waiting plug-in notice in the lower-left corner).
+    pub notice_dismiss: Option<NoticeAction>,
     /// The notice stays until another comes: it is true for as long as it is there.
     pub notice_stays: bool,
     /// The notice waits for whoever it is for, who may be away (a render that ends): its few
@@ -59,6 +62,7 @@ impl StatusInfo {
         self.notice_at = (!notice.is_empty()).then(std::time::Instant::now);
         self.notice = notice;
         self.notice_action = None;
+        self.notice_dismiss = None;
         self.notice_stays = false;
         self.notice_kept = false;
         new
@@ -87,12 +91,14 @@ impl StatusInfo {
 
     /// Says what a plug-in waits for, when nothing else is said; `None`: nothing, any more.
     /// True: something else is, ask again soon.
-    pub fn say_waiting(&mut self, waits: Option<(String, NoticeAction)>) -> bool {
+    pub fn say_waiting(&mut self, waits: Option<(String, NoticeAction, NoticeAction)>) -> bool {
         match waits {
-            Some((text, action)) if self.is_free() => {
+            Some((text, action, dismiss)) if self.is_free() => {
                 if !self.notice_stays || self.notice != text {
                     self.say(text);
-                    (self.notice_action, self.notice_stays) = (Some(action), true);
+                    self.notice_action = Some(action);
+                    self.notice_dismiss = Some(dismiss);
+                    self.notice_stays = true;
                 }
                 false
             }
@@ -765,6 +771,11 @@ impl Workspace {
         self.settings.set(key, value);
     }
 
+    #[cfg(windows)]
+    pub fn dock_mut(&mut self) -> &mut bae_ui::dock::Dock {
+        self.workbench.dock_mut()
+    }
+
     /// Whether Home or another dialog currently owns keyboard input.
     pub fn modal_open(&self, resources: &Resources) -> bool {
         self.home
@@ -997,9 +1008,9 @@ impl Workspace {
     }
 
     /// The last session crashed: show Crash Repair Options (`copy`: the
-    /// recovery copy it wrote, when still on disk).
-    pub fn offer_crash_repair(&mut self, copy: Option<std::path::PathBuf>) {
-        self.crash_repair = Some(super::crash_repair::CrashRepair::new(copy));
+    /// recovery copy it wrote, when still on disk; `card`: it had no graphics card any more).
+    pub fn offer_crash_repair(&mut self, copy: Option<std::path::PathBuf>, card: bool) {
+        self.crash_repair = Some(super::crash_repair::CrashRepair::new(copy, card));
     }
 
     /// A project starts opening or importing (File > Open / New / Import, a
@@ -1342,8 +1353,9 @@ impl Workspace {
                 self.dismiss_home();
             }
         }
-        self.workbench
-            .set_notice_clickable(status.notice_action.is_some());
+        self.workbench.set_notice_clickable(
+            status.notice_action.is_some() || status.notice_dismiss.is_some(),
+        );
         let mut clicked = None;
         // Home covers the panels and what floats over them, not what somebody waits for.
         let over_page = self.home && status.notice_stays;
@@ -1497,6 +1509,11 @@ impl Workspace {
             }
         }
         out
+    }
+
+    /// What actions asked for since the last frame ([`bae_ui::Workbench::take_invocations`]).
+    pub fn take_invocations(&mut self) -> Vec<Invocation> {
+        self.workbench.take_invocations()
     }
 
     /// Lets the focused panel and the workbench handle `inv`; returns it back if the
@@ -1687,7 +1704,7 @@ fn status_bar(ui: &mut egui::Ui, status: &StatusInfo) -> Option<Invocation> {
     if status.notice.is_empty() {
         return None;
     }
-    let linked = status.notice_action.is_some();
+    let linked = status.notice_action.is_some() || status.notice_dismiss.is_some();
     let (limit, hovered_at) = if linked {
         let hovered_at: Option<std::time::Instant> =
             ui.ctx().data(|d| d.get_temp(notice_hover_id()));
@@ -1725,13 +1742,29 @@ fn status_bar(ui: &mut egui::Ui, status: &StatusInfo) -> Option<Invocation> {
                     )
                     .wrap_mode(egui::TextWrapMode::Extend),
                 );
-                let action = status.notice_action.as_ref()?;
-                let link = egui::Link::new(
-                    egui::RichText::new(&action.label)
-                        .size(11.5)
-                        .color(bae_ui::theme::color::ACCENT),
-                );
-                ui.add(link).clicked().then(|| action.invocation.clone())
+                let mut clicked = None;
+                if let Some(action) = status.notice_action.as_ref() {
+                    let link = egui::Link::new(
+                        egui::RichText::new(&action.label)
+                            .size(11.5)
+                            .color(bae_ui::theme::color::ACCENT),
+                    );
+                    if ui.add(link).clicked() {
+                        clicked = Some(action.invocation.clone());
+                    }
+                }
+                if let Some(dismiss) = status.notice_dismiss.as_ref() {
+                    ui.add_space(4.0);
+                    let link = egui::Link::new(
+                        egui::RichText::new(&dismiss.label)
+                            .size(11.5)
+                            .color(bae_ui::theme::color::TEXT_DIM),
+                    );
+                    if ui.add(link).clicked() {
+                        clicked = Some(dismiss.invocation.clone());
+                    }
+                }
+                clicked
             })
             .inner
         });

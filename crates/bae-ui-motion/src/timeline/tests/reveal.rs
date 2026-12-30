@@ -7,17 +7,22 @@ use crate::actions::ids;
 const SCALE: &str = "transform:scale";
 const OPACITY: &str = "transform:opacity";
 
-/// A solid with keyframes only (Position), an expression only (Scale), both
-/// (Rotation) and a changed value (Opacity), keyframes on one of two effects and
-/// an expression on a mask.
-fn scene() -> (H, TimelinePanel, PrimPath, PrimPath) {
-    let mut h = H::new();
+/// BAE's effects, to apply.
+pub(super) fn with_effects(h: &mut H) {
     let mut app = bae_app::AppBuilder::new();
     app.add_module(bae_effects::EffectsModule);
     bae_motion::effect::register_effect_commands(
         &mut h.reg,
         app.build().registry::<bae_model::EffectDef>(),
     );
+}
+
+/// A solid with keyframes only (Position), an expression only (Scale), both
+/// (Rotation) and a changed value (Opacity), keyframes on one of two effects and
+/// an expression on a mask.
+fn scene() -> (H, TimelinePanel, PrimPath, PrimPath) {
+    let mut h = H::new();
+    with_effects(&mut h);
     let layer = h.layer.clone();
     h.keys(POS, &[(0.0, vec3(1.0, 1.0)), (1.0, vec3(9.0, 9.0))]);
     h.keys(ROT, &[(0.0, float(0.0)), (1.0, float(90.0))]);
@@ -65,7 +70,7 @@ fn rows(h: &H, tl: &mut TimelinePanel) -> Vec<String> {
 
 /// Presses the key, long after the one before.
 fn slowly(h: &H, tl: &mut TimelinePanel, what: &str) {
-    h.session().lock().last_u = None;
+    h.session().lock().last_reveal = None;
     let r = h.action(tl, reveal(what));
     assert!(r.invocations.is_empty(), "looking changes nothing");
 }
@@ -155,7 +160,7 @@ fn uu_lists_what_was_changed_in_its_groups_and_u_closes_it() {
     slowly(&h, &mut tl, "animated");
     assert!(rows(&h, &mut tl).is_empty());
     // EE: the expressions alone, open.
-    h.session().lock().last_e = Some(std::time::Instant::now());
+    h.action(&mut tl, reveal("effects"));
     h.action(&mut tl, reveal("effects"));
     assert_eq!(
         rows(&h, &mut tl),

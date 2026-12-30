@@ -371,6 +371,15 @@ pub(crate) mod testing {
             })
         })
     }
+
+    /// The same with the colors `stage` has in a new viewer, for a test that counts which frames
+    /// are kept: they are kept for the colors they were drawn in, and another test's viewer may
+    /// be the first to ask for any.
+    pub(crate) fn stay_as_in(stage: &super::Stage) -> Stay {
+        let colors = stay();
+        super::update(stage, true, super::SimulateOutput::None);
+        colors
+    }
 }
 
 #[cfg(test)]

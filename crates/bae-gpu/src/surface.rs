@@ -544,6 +544,7 @@ impl WindowSurface {
         if !self.configured {
             return Ok(None);
         }
+        self.ctx.notice_loss();
         if let Some(info) = self.ctx.lost_info() {
             return Err(GpuError::DeviceLost(info));
         }

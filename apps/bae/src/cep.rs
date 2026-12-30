@@ -874,6 +874,7 @@ impl PageInfo {
             .main_path
             .clone()
             .unwrap_or_else(|| loaded.bundle.folder.clone());
+        let curl = bae_platform::curl::program();
         bae_cep::bridge::PageConstants {
             extension_id: loaded.extension.id.clone(),
             host_environment: self.environment.clone(),
@@ -919,6 +920,8 @@ impl PageInfo {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
+            curl: curl.to_string_lossy().into_owned(),
+            curl_without_answer: bae_platform::curl::without_answer(&curl),
         }
     }
 }

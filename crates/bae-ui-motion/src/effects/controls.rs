@@ -40,9 +40,22 @@ pub(crate) struct ControlsState {
     asked: std::collections::HashMap<PrimPath, (u64, super::plugin_ui::Pass)>,
     /// The controls plug-ins draw themselves, by effect and parameter.
     own: std::collections::HashMap<(PrimPath, u32), super::plugin_ui::Own>,
+    /// Next vertical scroll offset requested by edge auto-scroll during effect drag.
+    drag_scroll_y: Option<f32>,
+    /// Last rendered scroll offset, exposed for tests.
+    #[cfg(test)]
+    pub(crate) last_scroll_y: f32,
 }
 
 impl ControlsState {
+    pub(crate) fn take_drag_scroll(&mut self) -> Option<f32> {
+        self.drag_scroll_y.take()
+    }
+
+    pub(crate) fn set_drag_scroll(&mut self, y: f32) {
+        self.drag_scroll_y = Some(y);
+    }
+
     /// Twirls an effect open or closed (AE: Right / Left in Effect Controls).
     pub(crate) fn set_open(&mut self, effect: &PrimPath, open: bool) {
         if open {
@@ -646,18 +659,15 @@ pub(crate) fn show(
     state: &mut ControlsState,
     layer: &PrimPath,
     now: Time,
-) -> bool {
+) {
     let effects = bae_motion::effect::effects_of(cx.stage, layer);
-    if effects.is_empty() {
-        return false;
-    }
     // Left of what is in the rows is empty (under them: the effects' arrows are
     // there), as is all below them.
     let margin = ui.available_rect_before_wrap();
     let margin = margin.with_max_x(margin.left() + 18.0);
     let margin = ui.interact(margin, ui.id().with("margin"), Sense::click());
     let margin = margin.labeled(egui::WidgetType::Other, tr("Effect Controls"));
-    empty_place(ui, session, &margin);
+    empty_place(ui, cx, session, layer, &margin);
     let registries = super::registries(cx.resources);
     if cx.focused && state.rename.is_none() && bae_ui::panel_key_pressed(ui, egui::Key::Enter) {
         let s = session.lock();
@@ -665,6 +675,9 @@ pub(crate) fn show(
             state.rename = Some((effect.clone(), super::instance_name(cx.stage, effect)));
         }
     }
+    let reordering = egui::DragAndDrop::payload::<super::EffectDrag>(ui.ctx())
+        .and_then(|drag| drag.moved_within(layer).map(|m| m.to_vec()));
+    let mut headers: Vec<(&PrimPath, Rect)> = Vec::new();
     for effect in &effects {
         let match_name = cx
             .stage
@@ -682,9 +695,30 @@ pub(crate) fn show(
                 short_of_memory(session, eval, cx.stage, effect, def, now)
             });
         let shown = def.as_deref();
-        header(ui, cx, state, effect, shown, &match_name, now, warning);
+        let band = header(
+            ui,
+            cx,
+            state,
+            effect,
+            shown,
+            &match_name,
+            now,
+            warning,
+            reordering.is_some(),
+        );
         if match_name == bae_motion::camera_track::MATCH_NAME {
             crate::tracker::camera::update(ui, cx, effect);
+        }
+        if let Some(moved) = reordering.as_deref() {
+            if moved.contains(effect) {
+                ui.painter()
+                    .rect_filled(band, 0.0, Color32::from_black_alpha(90));
+            }
+            headers.push((effect, band));
+            // Temporarily collapse all effects during an in-layer reorder drag
+            // without mutating `state.collapsed`, so their expansion state is
+            // restored as soon as the drag finishes (#2838).
+            continue;
         }
         if state.collapsed.contains(effect.as_str()) {
             continue;
@@ -746,37 +780,97 @@ pub(crate) fn show(
             }
         }
     }
-    // Below the last effect: dragged effects of this layer go to the bottom.
+    // Below the last effect: empty space deselects effects on click.
     let rest = ui.available_rect_before_wrap();
     let end = ui.allocate_rect(
         Rect::from_min_size(rest.min, vec2(rest.width(), rest.height().max(ROW_H))),
         Sense::click(),
     );
     let end = end.labeled(egui::WidgetType::Other, tr("Effect Controls"));
-    empty_place(ui, session, &end);
-    if let Some(dragged) = end.dnd_hover_payload::<super::EffectDrag>()
-        && let Some(moved) = dragged.moved_within(layer)
+    empty_place(ui, cx, session, layer, &end);
+    // In-layer reorder preview and drop: compute the gap from the pointer's Y
+    // against every collapsed header row so the full panel width is a target
+    // and insertion lines snap cleanly between rows (or after the last row).
+    if let Some(moved) = reordering.as_deref()
+        && !headers.is_empty()
+        && let Some(pos) = ui.ctx().pointer_latest_pos()
+        && ui.clip_rect().contains(pos)
     {
+        let insert_before = headers
+            .iter()
+            .find(|(_, r)| pos.y < r.center().y)
+            .map(|(effect, _)| *effect);
+        let index = super::reorder_index(cx.stage, layer, moved, insert_before);
+        let mut projected: Vec<&PrimPath> = effects.iter().filter(|e| !moved.contains(e)).collect();
+        for (offset, e) in moved.iter().enumerate() {
+            projected.insert(index + offset, e);
+        }
+        let changes_order = projected.iter().copied().ne(effects.iter());
         crate::drag_feedback::accept(ui.ctx());
-        ui.painter().hline(
-            end.rect.x_range(),
-            end.rect.top(),
-            egui::Stroke::new(2.0, color::ACCENT),
-        );
-        if end.dnd_release_payload::<super::EffectDrag>().is_some() {
-            let index = super::reorder_index(cx.stage, layer, moved, None);
-            cx.invoke_with("effect.reorder", json!({"effects": moved, "index": index}));
+        if changes_order {
+            let line_y = match insert_before {
+                Some(target) => headers
+                    .iter()
+                    .find(|(e, _)| *e == target)
+                    .map_or(headers[0].1.top(), |(_, r)| r.top()),
+                None => headers.last().expect("non-empty headers").1.bottom(),
+            };
+            let x_range = headers[0].1.x_range();
+            let painter = ui.painter();
+            painter.rect_filled(
+                Rect::from_min_max(
+                    pos2(x_range.min, line_y - 2.0),
+                    pos2(x_range.max, line_y + 2.0),
+                ),
+                0.0,
+                color::ACCENT.gamma_multiply(0.25),
+            );
+            painter.hline(x_range, line_y, egui::Stroke::new(2.0, color::ACCENT));
+            painter.circle_filled(pos2(x_range.min + 3.0, line_y), 3.0, color::ACCENT);
+        }
+        if crate::drag_feedback::released(ui.ctx()) {
+            if changes_order {
+                cx.invoke_with("effect.reorder", json!({"effects": moved, "index": index}));
+            }
+            egui::DragAndDrop::clear_payload(ui.ctx());
         }
     }
-    true
 }
 
 /// A click on an empty place deselects the effects, and the layer stays selected
 /// (AE 26; with Shift or Cmd/Ctrl nothing changes).
-fn empty_place(ui: &Ui, session: &SharedSession, place: &egui::Response) {
+fn empty_place(
+    ui: &Ui,
+    cx: &mut PanelContext<'_>,
+    session: &SharedSession,
+    layer: &PrimPath,
+    place: &egui::Response,
+) {
     if place.clicked() && !ui.input(|i| i.modifiers.shift || i.modifiers.command) {
         session.lock().select_effects(Vec::new());
     }
+    place.context_menu(|ui| {
+        use bae_ui::native_menu::{Outcome, instead_of_popup};
+        let at = crate::timeline::menus::menu_at(ui);
+        let lines = || super::native_layer_menu(cx, true);
+        let chosen = match instead_of_popup(ui, ui.id(), at, lines) {
+            Outcome::Draw => super::choose_effect(ui, cx),
+            Outcome::Waiting => return,
+            Outcome::Dismissed => {
+                ui.close();
+                return;
+            }
+            Outcome::Chosen(c) => {
+                ui.close();
+                c.invocation
+                    .and_then(|inv| inv.params["match_name"].as_str().map(str::to_owned))
+            }
+        };
+        // Like a drop, target the displayed layer even if the timeline selection changed.
+        if let Some(name) = chosen {
+            super::apply(cx, std::slice::from_ref(layer), &name);
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -789,7 +883,8 @@ fn header(
     match_name: &str,
     now: Time,
     warning: Option<String>,
-) {
+    reordering: bool,
+) -> Rect {
     let stage = cx.stage;
     let enabled = stage
         .prim(effect)
@@ -804,8 +899,9 @@ fn header(
     let left = ui.max_rect().left();
     let right = ui.max_rect().right() - GUTTER;
     let top = ui.cursor().top();
+    let band = Rect::from_min_max(pos2(left, top), pos2(right, top + ROW_H + 1.0));
     ui.painter().rect_filled(
-        Rect::from_min_max(pos2(left, top), pos2(right, top + ROW_H + 1.0)),
+        band,
         0.0,
         if selected {
             color::ROW_SELECTED
@@ -818,11 +914,27 @@ fn header(
         ui.spacing_mut().interact_size.y = ROW_H + 1.0;
         ui.set_min_height(ROW_H + 1.0);
         goto(ui, left + 3.0);
-        let mut open = !state.collapsed.contains(effect.as_str());
-        if widgets::disclosure(ui, &mut open).clicked() {
-            match def {
-                Some(def) if recursive_click(ui) => state.twirl_all(effect, def, open),
-                _ => state.set_open(effect, open),
+        let mut open = !reordering && !state.collapsed.contains(effect.as_str());
+        if widgets::disclosure(ui, &mut open).clicked() && !reordering {
+            let recursive = recursive_click(ui);
+            let targets = session.lock().with_selected(effect);
+            let regs = super::registries(cx.resources);
+            for target in &targets {
+                let looked_up;
+                let target_def: Option<&EffectDef> = if target == effect {
+                    def
+                } else {
+                    looked_up = stage
+                        .prim(target)
+                        .and_then(|v| query::static_value(&v, "match_name"))
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .and_then(|mn| regs.as_ref().and_then(|r| r.def(&mn)));
+                    looked_up.as_deref()
+                };
+                match target_def {
+                    Some(d) if recursive => state.twirl_all(target, d, open),
+                    _ => state.set_open(target, open),
+                }
             }
         }
         // The fx box is the effect's on/off switch (AE: 14 pt, one point
@@ -850,10 +962,12 @@ fn header(
             };
             bae_ui::icons::paint(ui.painter(), fx.shrink(1.0), bae_ui::icons::Icon::Fx, ink);
         }
+        // AE: with several effects selected, all of them get what this one has now.
         if resp.clicked() {
+            let effects = session.lock().with_selected(effect);
             cx.invoke_with(
                 "effect.set_enabled",
-                json!({"effects": [effect], "enabled": !enabled}),
+                json!({"effects": effects, "enabled": !enabled}),
             );
         }
         // AE's GPU badge: 12 x 11 pt, two points below the fx box's top;
@@ -955,19 +1069,6 @@ fn header(
                 || crate::drag_feedback::Ghost::of(&title, count),
                 || drag,
             );
-            if let Some(layer) = bae_motion::effect::layer_of_effect(effect)
-                && let Some(dragged) = title.dnd_hover_payload::<super::EffectDrag>()
-                && let Some(moved) = dragged.moved_within(&layer)
-                && !moved.contains(effect)
-            {
-                crate::drag_feedback::accept(ui.ctx());
-                ui.painter()
-                    .hline(left..=right, top, egui::Stroke::new(2.0, color::ACCENT));
-                if title.dnd_release_payload::<super::EffectDrag>().is_some() {
-                    let index = super::reorder_index(stage, &layer, moved, Some(effect));
-                    cx.invoke_with("effect.reorder", json!({"effects": moved, "index": index}));
-                }
-            }
             title.context_menu(|ui| effect_menu(ui, cx, effect, def, match_name, now));
         }
         // About... is in the effect's context menu.
@@ -996,6 +1097,7 @@ fn header(
             }
         }
     });
+    band
 }
 
 fn invoke_dialog(cx: &mut PanelContext<'_>, effect: &PrimPath, time: Time, action: DialogAction) {
@@ -1279,12 +1381,24 @@ fn param_row(
     let spec = query::attr_spec(stage, effect, &attr)
         .cloned()
         .unwrap_or_default();
-    let value = preview(session, effect, &attr)
+    let driven = common::has_expression(stage, effect, &attr);
+    let shown = driven.then(|| {
+        let eval = eval.get(stage);
+        common::shown_value(eval, stage, session, effect, &attr, now)
+    });
+    let value = shown
+        .flatten()
+        .or_else(|| preview(session, effect, &attr))
         .or_else(|| {
             stored_shown(session, eval, stage, effect, def, param.id, now)
                 .map(|(.., values, k)| Value::Float(values[k]))
         })
         .or_else(|| common::current_value(eval.get(cx.stage), stage, effect, &attr, now))
+        // (A layer that is gone is not chosen any more, as it is drawn.)
+        .filter(|value| {
+            !matches!(param.kind, ParamKind::Layer)
+                || value.as_prim_ref().is_none_or(|layer| stage.has_prim(layer))
+        })
         .or_else(|| {
             let layer = super::layer_of(effect)?;
             // Never set, a layer parameter that starts on the effect's own
@@ -1365,7 +1479,10 @@ fn param_row(
         return;
     }
     let mut edit = Edit::None;
-    let expression = spec.expression.as_ref().is_some_and(|e| e.enabled);
+    let under = value
+        .as_ref()
+        .and_then(|v| common::under_expression(stage, effect, &attr, now, v));
+    let mut value_rect: Option<Rect> = None;
     let row = ae_row(ui, |ui, left| {
         let x = left + STEP * depth.saturating_sub(1) as f32;
         if twirl.is_some() {
@@ -1382,7 +1499,10 @@ fn param_row(
         if animatable {
             goto(ui, x + 32.5);
             let mut on = spec.is_animated();
-            if widgets::stopwatch_for(ui, &mut on, &label).clicked() {
+            let clicked = widgets::stopwatch_for(ui, &mut on, &label).clicked();
+            if clicked && ui.input(|i| i.modifiers.alt) {
+                crate::expr::add_or_remove(cx, session, effect, &attr);
+            } else if clicked {
                 let t = query::to_key_time(stage, effect, now);
                 let sync: Vec<_> = stopwatch_sync
                     .iter()
@@ -1393,7 +1513,7 @@ fn param_row(
                     if on && !sync.is_empty() {
                         cx.invoke_with("attr.set_many", json!({"edits": sync}));
                     }
-                    common::set_stopwatches(cx, [effect], &attr, on, now);
+                    common::set_stopwatches(cx, [(effect, attr.as_str())], on, now);
                     if !on && !sync.is_empty() {
                         cx.invoke_with("attr.set_many", json!({"edits": sync}));
                     }
@@ -1449,6 +1569,9 @@ fn param_row(
         if area {
             return;
         }
+        let val_right = value_right(ui).max(vx);
+        let row_y = ui.max_rect().y_range();
+        value_rect = Some(Rect::from_x_y_ranges(vx..=val_right, row_y));
         if lumetri && let Some(caption) = super::lumetri_ui::button_caption(param.id) {
             let width =
                 (ui.max_rect().right() - GUTTER - 5.0 - ui.cursor().left()).clamp(60.0, 200.0);
@@ -1536,10 +1659,10 @@ fn param_row(
             ui.add_enabled_ui(!disabled, |ui| {
                 if let Some(channel_edit) = super::exr::control(
                     ui,
+                    stage,
                     session,
                     effect,
-                    &def.match_name,
-                    param.id,
+                    (&def.match_name, param.id),
                     value.as_ref(),
                     now,
                 ) {
@@ -1559,11 +1682,13 @@ fn param_row(
                         .and_then(|v| v.as_f64())
                         .unwrap_or(0.)
                     };
-                    edit = super::warp_grid::edit(
-                        ui,
-                        value.as_ref(),
-                        [number(2) as usize, number(1) as usize],
-                    );
+                    let cells = [number(2) as usize, number(1) as usize];
+                    let ctx = ui.ctx().clone();
+                    let mesh =
+                        super::warp_grid::mesh(&ctx, stage, effect, value.as_ref(), cells, now);
+                    if let Some((mesh, done)) = super::warp_grid::edit(ui, &mesh) {
+                        super::warp_grid::put(&ctx, cx, session, effect, now, mesh, done);
+                    }
                     return;
                 }
                 if let Some((_, current)) = &source_menu {
@@ -1596,7 +1721,7 @@ fn param_row(
                     param,
                     value.as_ref(),
                     &label,
-                    expression,
+                    under.as_ref(),
                     now,
                     button,
                     box_text.as_ref(),
@@ -1631,6 +1756,37 @@ fn param_row(
             now,
             Edit::Commit(Value::Int(n)),
         );
+    }
+    // AE: a right-click on the parameter value opens the same property menu as
+    // its name, so individual numbers / points / colors can be reset (#2806).
+    if let Some(used) = value_rect
+        && !disabled
+        && param.kind.value_type().is_some()
+        && query::locked_layer_of(stage, effect).is_none()
+    {
+        // (The numbers take the pointer themselves. Not what a menu or a dialog covers, or what
+        // is scrolled out of the panel.)
+        let right_click =
+            ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(used);
+        let mut vresp = ui.interact(
+            used,
+            ui.id().with(("fx-val-menu", effect.as_str(), param.id)),
+            Sense::hover(),
+        );
+        if right_click {
+            vresp.flags |= egui::response::Flags::CLICKED;
+        }
+        crate::common::context_menu(&vresp, &mut |ui| {
+            crate::timeline::menus::property_menu(
+                ui,
+                cx,
+                session,
+                effect,
+                &attr,
+                now,
+                crate::timeline::menus::MenuPlace::EffectControls,
+            );
+        });
     }
     // An expression pick whip dragged from the Timeline.
     if let Some(whip) = row.response.dnd_release_payload::<crate::expr::Whip>() {
@@ -2044,7 +2200,8 @@ fn popup_well(
     chosen.map(|i| i as i64 + 1)
 }
 
-/// The value column of one parameter (red when an expression drives it).
+/// The value column of one parameter (red when an expression drives it; `under` is then
+/// the value it has without).
 #[allow(clippy::too_many_arguments)]
 fn value_control(
     ui: &mut Ui,
@@ -2054,7 +2211,7 @@ fn value_control(
     param: &EffectParamDef,
     value: Option<&Value>,
     label: &str,
-    expression: bool,
+    under: Option<&Value>,
     now: Time,
     button: Option<&str>,
     box_text: Option<&BoxText>,
@@ -2083,7 +2240,9 @@ fn value_control(
                 if *integer { 0 } else { usize::from(*precision) },
                 0.0,
             ));
-            let model = (value.and_then(Value::as_f64).unwrap_or(0.0) - offset) * scale;
+            let number =
+                |v: Option<&Value>| (v.and_then(Value::as_f64).unwrap_or(0.0) - offset) * scale;
+            let model = number(value);
             let suffix = match display.as_str() {
                 "percent" | "fraction" => "%",
                 "degrees" => "°",
@@ -2105,7 +2264,7 @@ fn value_control(
                 drag_step(((*slider_max - *slider_min) * scale).abs()),
                 suffix,
                 label,
-                expression,
+                under.map(|v| number(Some(v))),
             ) {
                 Num::None => Edit::None,
                 Num::Live(v) => Edit::Live(to_value(v)),
@@ -2115,7 +2274,7 @@ fn value_control(
         // AE angles: revolutions + degrees (0x+30.0°), like Rotation.
         ParamKind::Angle => {
             let v = value.cloned().unwrap_or(Value::Float(0.0));
-            common::value_editor(ui, id, "rotation", &v, 1, label, expression, None)
+            common::value_editor(ui, id, "rotation", &v, 1, label, under, None)
         }
         ParamKind::Checkbox => {
             let on = value.and_then(Value::as_bool).unwrap_or(false);
@@ -2196,7 +2355,7 @@ fn value_control(
             if matches!(param.kind, ParamKind::Point | ParamKind::Point3d) {
                 point_button(ui, cx, effect, param.id, label);
             }
-            common::value_editor(ui, id, "param", &v, dims, label, expression, None)
+            common::value_editor(ui, id, "param", &v, dims, label, under, None)
         }
         ParamKind::Layer => {
             let width = (value_right(ui) - ui.cursor().left()).clamp(60.0, 200.0);
@@ -2503,7 +2662,7 @@ fn hot_number(
     step: f64,
     suffix: &str,
     name: &str,
-    expression: bool,
+    under: Option<f64>,
 ) -> Num {
     let key = id.with("scrub");
     let mut v = ui.data(|d| d.get_temp::<f64>(key)).unwrap_or(model);
@@ -2512,7 +2671,8 @@ fn hot_number(
         .push_id(id, |ui| {
             ui.add(
                 HotNumber::new(&mut v)
-                    .tint(if expression {
+                    .typed_from(under)
+                    .tint(if under.is_some() {
                         common::EXPRESSION_VALUE
                     } else {
                         color::ACCENT
@@ -2692,7 +2852,7 @@ mod tests {
                             &mut requests,
                         );
                         value_control(
-                            ui, &mut cx, &effect, &def, &param, None, "Edit", false, time, caption,
+                            ui, &mut cx, &effect, &def, &param, None, "Edit", None, time, caption,
                             None,
                         );
                     },
@@ -2990,7 +3150,7 @@ mod tests {
                         drag_step(2.0),
                         "",
                         "Warp Amount",
-                        false,
+                        None,
                     );
                     rect.set(ui.min_rect());
                 });

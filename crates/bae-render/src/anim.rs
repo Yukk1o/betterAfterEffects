@@ -28,8 +28,8 @@ use crate::error::RenderError;
 use crate::eval::CompEvaluator;
 use crate::graph::MAX_DEPTH;
 use crate::input::{
-    CustomContent, Dependency, FootageRef, FrameBlend, LayerContent, RenderComp, RenderEffect,
-    RenderLayer, RenderMask, TrackMatte, hash_value,
+    CustomContent, Dependency, EffectLimit, FootageRef, FrameBlend, LayerContent, RenderComp,
+    RenderEffect, RenderLayer, RenderMask, TrackMatte, hash_value,
 };
 use crate::light::{Falloff, Light, LightKind, Material, ShadowMode};
 use crate::motion::{CompMotionBlur, LayerSample};
@@ -858,6 +858,7 @@ impl AnimEvaluator {
         let guide_ok = !l.switches.guide || (depth == 0 && switches.guides);
         let mut out = RenderLayer::new(l.path.clone(), LayerContent::None);
         out.pace = l.pace;
+        out.sound = l.kind == LayerKind::Audio;
         // Advanced 3D extrudes 3D text and shape layers.
         out.extrusion = match (&l.geometry, ec.advanced_3d, l.switches.three_d) {
             (Some(g), true, true) => g.extrusion_depth,
@@ -970,10 +971,8 @@ impl AnimEvaluator {
                 )?;
                 out.read_precomps.push((read.layer.clone(), Arc::new(rc)));
             }
-            // A mask a text layer uses as its path does not mask (AE).
-            let text_path = l.text_path.as_ref().map(|t| &t.mask);
-            // Nor does one an effect is limited to (Compositing Options >
-            // Masks), even with the effect switched off (AE 26.2.1).
+            // A mask an effect is limited to (Compositing Options > Masks) does not mask,
+            // even with the effect switched off (AE 26.2.1).
             let limits = |m: &bae_anim::EvaluatedMask| {
                 l.effects.iter().any(|e| e.mask.as_ref() == Some(&m.path))
             };
@@ -995,18 +994,22 @@ impl AnimEvaluator {
                 .iter()
                 .map(|m| {
                     let mut mask = render_mask(m);
-                    if text_path == Some(&m.path) || limits(m) {
+                    if limits(m) {
                         mask.mode = MaskMode::None;
                     }
                     mask
                 })
                 .collect();
-            out.effect_masks = l
+            out.effect_limits = l
                 .effects
                 .iter()
                 .filter_map(|e| {
-                    let mask = l.masks.iter().find(|m| Some(&m.path) == e.mask.as_ref())?;
-                    Some((e.path.clone(), render_mask(mask)))
+                    let mask = l.masks.iter().find(|m| Some(&m.path) == e.mask.as_ref());
+                    (mask.is_some() || e.opacity < 1.0).then(|| EffectLimit {
+                        effect: e.path.clone(),
+                        mask: mask.map(render_mask),
+                        opacity: e.opacity as f32,
+                    })
                 })
                 .collect();
             out.layer_styles =
@@ -1023,6 +1026,9 @@ impl AnimEvaluator {
                             .filter_map(|(id, v)| Some((id.parse().ok()?, v.clone())))
                             .collect(),
                     });
+            if bae_gpu::software_card::is_old() {
+                out.leave_styles_out();
+            }
             // The fx switch turns the whole effect stack off; All On turns even
             // the effects on that are off themselves (AE 26.2.1).
             let all_on = switches.effects == SwitchUse::Checked;
@@ -1916,7 +1922,7 @@ fn wireframe(l: &mut RenderLayer) {
         (None, None) => {}
     }
     l.effects.clear();
-    l.effect_masks.clear();
+    l.effect_limits.clear();
     l.layer_styles = None;
     l.track_matte = None;
     l.adjustment = false;

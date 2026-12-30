@@ -691,6 +691,58 @@ fn evaluator_recompiles_changed_layers_and_new_structure() {
     assert_eq!(eval(&mut ev, &s).layers.len(), 3);
 }
 
+/// An effect whose layer is deleted has no choice any more: the parameter is at its default
+/// (AE 26.2.1: the effect's own layer, or none). It has it again when the layer is back.
+#[test]
+fn a_deleted_layer_is_not_chosen_until_it_is_back() {
+    let fx = "/comps/main/layers/a/effects/fx";
+    let mut s = stage(|b| {
+        b.layer("/comps/main", "a", "null");
+        b.layer("/comps/main", "b", "null");
+        b.layer("/comps/main", "c", "null");
+        b.folder("/comps/main/layers/a/effects")
+            .prim(fx, PrimType::EFFECT)
+            .set(fx, "match_name", "Test Two Layers")
+            .set(fx, "param:0001", Value::PrimRef(p("/comps/main/layers/b")))
+            .set(fx, "param:0002", Value::PrimRef(p("/comps/main/layers/c")))
+            .set(fx, "param:0003", 7.0);
+    });
+    let (comp, author) = (p("/comps/main"), AuthorId::new("user:test").unwrap());
+    let mut ev = Evaluator::new();
+    let chosen = |ev: &mut Evaluator, s: &Stage| {
+        let out = ev.evaluate_comp(s, &comp, Time::ZERO).unwrap();
+        let a = out.layers.iter().find(|l| l.path.name() == "a").unwrap();
+        let params = &a.effects[0].params;
+        assert_eq!(params.get("0003"), Some(&Value::Float(7.0)));
+        ["0001", "0002"].map(|id| {
+            let layer = params.get(id).and_then(Value::as_prim_ref);
+            layer.map(|l| l.name().to_owned())
+        })
+    };
+    let (b, c) = (Some("b".to_owned()), Some("c".to_owned()));
+    assert_eq!(chosen(&mut ev, &s), [b.clone(), c.clone()]);
+    let edit = |s: &mut Stage, ev: &mut Evaluator, f: &dyn Fn(&mut B<'_, '_>)| {
+        let (_, event) = s
+            .transact(&author, "edit", |tx| {
+                f(&mut B(tx));
+                Ok::<_, bae_model::ModelError>(())
+            })
+            .unwrap();
+        ev.invalidate(&event);
+    };
+    edit(&mut s, &mut ev, &|b| {
+        let path = p("/comps/main/layers/b");
+        b.0.apply(Op::DeletePrim { path }).unwrap();
+    });
+    assert_eq!(chosen(&mut ev, &s), [None, c.clone()]);
+    // From the start, too.
+    assert_eq!(chosen(&mut Evaluator::new(), &s), [None, c.clone()]);
+    edit(&mut s, &mut ev, &|b| {
+        b.layer("/comps/main", "b", "null");
+    });
+    assert_eq!(chosen(&mut ev, &s), [b, c]);
+}
+
 #[test]
 fn evaluated_comp_serializes_to_json() {
     let s = stage(|b| {

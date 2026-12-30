@@ -888,6 +888,10 @@ impl Effect for Told {
         self.effect.required_input(params, output, available)
     }
 
+    fn shown_input(&self, params: &EffectParams<'_>, output: IRect) -> Option<IRect> {
+        self.effect.shown_input(params, output)
+    }
+
     fn uses_scene(&self, p: &EffectParams<'_>) -> bool {
         self.effect.uses_scene(p)
     }
@@ -916,6 +920,10 @@ impl Effect for Told {
 
     fn full_surface(&self) -> bool {
         self.effect.full_surface()
+    }
+
+    fn goes_by_all(&self) -> bool {
+        self.effect.goes_by_all()
     }
 
     fn varies_with_time(&self, params: &EffectParams<'_>) -> bool {

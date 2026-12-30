@@ -12,8 +12,11 @@
 //! project goes back to AE.
 
 pub mod camera_tracks;
+pub mod curves;
 pub mod exr;
 pub mod image_graph;
+pub mod lumetri;
+pub mod mesh;
 pub mod stabilizer;
 use indexmap::IndexMap;
 use schemars::JsonSchema;
@@ -47,6 +50,11 @@ pub const fn layer_stage_id(layer_id: u32) -> u32 {
 /// Attribute of an effect instance naming the mask of its layer it is
 /// limited to (Compositing Options > Masks): a reference to a `Mask` prim.
 pub const MASK_ATTR: &str = "compositing:mask";
+
+/// Attribute of an effect instance: how much of its result shows, in percent (Compositing
+/// Options > Effect Opacity; 100 when it is not there). Named as what an AE project keeps in
+/// its `ADBE Effect Built In Params`: BAE kept it so before it drew it.
+pub const OPACITY_ATTR: &str = "ae:ADBE_Effect_Built_In_Params:ADBE_Effect_Mask_Opacity";
 
 /// Attribute of an effect instance holding a pseudo effect's definition
 /// (an [`EffectDef`] as JSON), from the project or preset that brought it.

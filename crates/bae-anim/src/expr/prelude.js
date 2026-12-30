@@ -1644,7 +1644,13 @@ Layer.prototype = {
     }
     var c = this.__c, l = this.__l, p = effect.path;
     function arap() { return __puppetGroup(c, l, p, __h.puppet(c, l, p)); }
+    // Compositing Options, of which BAE has the one with a value here (AE 26.2.1).
+    function options(name) {
+      if (["Effect Opacity", "效果不透明度", "ADBE Effect Mask Opacity"].indexOf(name) < 0) throw __noMember(name, "Group");
+      return __prop(c, l, p, "ae:ADBE_Effect_Built_In_Params:ADBE_Effect_Mask_Opacity");
+    }
     var fx = function (param) {
+      if (param === "Compositing Options" || param === "合成选项" || param === "ADBE Effect Built In Params") return options;
       if (effect.puppet && (param === 4 || param === "arap" || param === "ADBE FreePin3 ARAP Group")) return arap();
       var a = __h.param(c, l, p, param);
       if (a == null) throw __noMember(param, "Group");

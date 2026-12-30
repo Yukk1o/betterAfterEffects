@@ -295,30 +295,48 @@ impl GridGuides {
         )
     }
 
+    /// The lines of the safe margins (Title/Action Safe) of `comp` besides the two rectangles,
+    /// as AE 26.2.1 has them: a cross in the middle, a tick inward from the middle of each side
+    /// of the action-safe one, and in a wide picture the sides of its 4:3 middle, from the top
+    /// of the title-safe one to its bottom.
+    pub fn safe_lines(&self, comp: egui::Rect) -> Vec<[egui::Pos2; 2]> {
+        use egui::{pos2, vec2};
+        // (Measured at 1920×1080 and 1440×1080: 50, 40 and 30 pixels of 1920, 1440 and 1080.)
+        const TICK: f32 = 1.0 / 37.0;
+        // (720×576 is no wide picture, though its pixels are not square: 1.37.)
+        const WIDE: f32 = 1.4;
+        let ([action, title], cut) = self.safe_rects(comp);
+        let c = comp.center();
+        let tick = comp.size() * TICK;
+        let arm = tick.x / 2.0;
+        let mut lines = vec![
+            [c - vec2(arm, 0.0), c + vec2(arm, 0.0)],
+            [c - vec2(0.0, arm), c + vec2(0.0, arm)],
+            [pos2(action.left(), c.y), pos2(action.left() + tick.x, c.y)],
+            [
+                pos2(action.right() - tick.x, c.y),
+                pos2(action.right(), c.y),
+            ],
+            [pos2(c.x, action.top()), pos2(c.x, action.top() + tick.y)],
+            [
+                pos2(c.x, action.bottom() - tick.y),
+                pos2(c.x, action.bottom()),
+            ],
+        ];
+        if comp.width() > comp.height() * WIDE {
+            let sides = cut.into_iter().flatten();
+            lines.extend(sides.map(|x| [pos2(x, title.top()), pos2(x, title.bottom())]));
+        }
+        lines
+    }
+
     /// Draws the safe margins (Title/Action Safe) in `stroke`.
     pub fn paint_safe(&self, painter: &egui::Painter, comp: egui::Rect, stroke: egui::Stroke) {
-        let ([action, title], cc) = self.safe_rects(comp);
-        for r in [action, title] {
+        for r in self.safe_rects(comp).0 {
             painter.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
         }
-        // Center-cut: short vertical marks inside the title-safe band.
-        for (xs, band) in cc.iter().zip([action, title]) {
-            for x in xs {
-                painter.line_segment(
-                    [
-                        egui::pos2(*x, band.top()),
-                        egui::pos2(*x, band.top() + 12.0),
-                    ],
-                    stroke,
-                );
-                painter.line_segment(
-                    [
-                        egui::pos2(*x, band.bottom() - 12.0),
-                        egui::pos2(*x, band.bottom()),
-                    ],
-                    stroke,
-                );
-            }
+        for line in self.safe_lines(comp) {
+            painter.line_segment(line, stroke);
         }
     }
 }

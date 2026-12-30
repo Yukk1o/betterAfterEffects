@@ -279,7 +279,7 @@ fn run_property_entry(
         "Add Keyframe" => {
             if spec.is_animated() {
                 let value =
-                    common::current_value(&mut bae_anim::Evaluator::new(), stage, path, attr, now);
+                    common::value_to_key(&mut bae_anim::Evaluator::new(), stage, path, attr, now);
                 if let Some(value) = value {
                     cx.invoke_with(
                         "attr.set_at",
@@ -325,20 +325,25 @@ fn run_property_entry(
             crate::essential_graphics::add_from_timeline(cx, session, path, attr, &label);
         }
         "Reset" => {
-            let default = stage
-                .prim(path)
-                .and_then(|v| v.prim_type().cloned())
-                .and_then(|t| bae_model::schema::attr_def(&t, attr))
-                .and_then(|d| d.default.to_value());
-            if let Some(value) = default {
-                cx.invoke_with(
-                    "attr.set_at",
-                    json!({"path": path, "attr": attr, "time": key_now, "value": value}),
-                );
+            if let Some((value, reset_layer_stage)) = reset_default(cx, path, attr) {
+                if let Some(stage_attr) = reset_layer_stage {
+                    cx.invoke_with(
+                        "attr.set_many",
+                        json!({"edits": [
+                            {"path": path, "attr": attr, "time": key_now, "value": value},
+                            {"path": path, "attr": stage_attr, "time": key_now, "value": bae_model::Value::Int(1)},
+                        ]}),
+                    );
+                } else {
+                    cx.invoke_with(
+                        "attr.set_at",
+                        json!({"path": path, "attr": attr, "time": key_now, "value": value}),
+                    );
+                }
             }
         }
         "Edit Expression" => {
-            session.lock().edit_expression(path, attr);
+            crate::reveal::edit_expression(stage, &mut session.lock(), path, attr);
             if spec.expression.is_none() {
                 cx.invoke_with(
                     "attr.set_expression",
@@ -374,6 +379,56 @@ fn run_property_entry(
         }
         _ => {}
     }
+}
+
+/// Default value for `Reset` on `attr` of `path`: built-in schema attributes
+/// first, then effect parameters (including third-party `.aex` plug-ins) via
+/// `bae_motion::effect::instance_default`. For a layer parameter that also has
+/// a companion stage attribute (`Source / Masks / Effects & Masks`), returns
+/// that attribute name so both reset together.
+fn reset_default(
+    cx: &PanelContext<'_>,
+    path: &PrimPath,
+    attr: &str,
+) -> Option<(bae_model::Value, Option<String>)> {
+    let stage = cx.stage;
+    if let Some(value) = stage
+        .prim(path)
+        .and_then(|v| v.prim_type().cloned())
+        .and_then(|t| bae_model::schema::attr_def(&t, attr))
+        .and_then(|d| d.default.to_value())
+    {
+        return Some((value, None));
+    }
+    let layer = crate::effects::layer_of(path)?;
+    let id = bae_model::effect::param_id(attr)?;
+    let match_name = query::static_value(&stage.prim(path)?, "match_name")?
+        .as_str()?
+        .to_owned();
+    let def = crate::effects::registries(cx.resources)
+        .and_then(|r| r.def(&match_name))
+        .or_else(|| crate::effects::definition(&match_name))?;
+    let param = def.param(id)?;
+    let value = match bae_motion::effect::instance_default(stage, &layer, param) {
+        Some(v) => v,
+        None if matches!(
+            param.kind,
+            bae_model::effect::ParamKind::Layer | bae_model::effect::ParamKind::Path
+        ) =>
+        {
+            bae_model::Value::String(String::new())
+        }
+        None => return None,
+    };
+    let stage_attr = matches!(param.kind, bae_model::effect::ParamKind::Layer)
+        .then(|| {
+            let sid = bae_model::effect::layer_stage_id(param.id);
+            let sattr = bae_model::effect::param_attr(sid);
+            (def.param(sid).is_none() && stage.prim(path).is_some_and(|p| p.attr(&sattr).is_some()))
+                .then_some(sattr)
+        })
+        .flatten();
+    Some((value, stage_attr))
 }
 
 // ---------------------------------------------------------------------------

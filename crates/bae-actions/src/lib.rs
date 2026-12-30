@@ -63,6 +63,12 @@ impl Invocation {
         Self::with_params("window.panel", params)
     }
 
+    /// Opens the panel `id` with what is found there by `text`.
+    pub fn search_in(id: &str, text: &str) -> Self {
+        let params = serde_json::json!({ "id": id, "search": text });
+        Self::with_params("window.panel", params)
+    }
+
     /// The `"id"` string parameter (`workspace.switch`, `window.panel`).
     pub fn id_param(&self) -> Option<&str> {
         self.params.get("id").and_then(|v| v.as_str())

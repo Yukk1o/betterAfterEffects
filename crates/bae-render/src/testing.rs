@@ -454,6 +454,11 @@ pub fn read_pixels(gpu: &Arc<GpuContext>, image: &GpuImage) -> Result<Vec<[f32; 
     Ok(out)
 }
 
+/// A text layer is drawn without `missing`, characters by font ([`crate::undrawn_text`]).
+pub fn draw_text_without(layer: &bae_model::PrimPath, missing: Vec<(String, String)>) {
+    crate::undrawn::note(layer, missing);
+}
+
 #[cfg(test)]
 mod tests {
     use bae_model::Time;

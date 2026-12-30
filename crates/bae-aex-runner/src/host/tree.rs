@@ -132,7 +132,7 @@ impl Tree {
             root.group = StreamGroup::Named;
             if root.match_name.is_empty() {
                 root.match_name = match kind {
-                    LayerKind::Av | LayerKind::Model => "ADBE AV Layer",
+                    LayerKind::Av | LayerKind::Model | LayerKind::Sound => "ADBE AV Layer",
                     LayerKind::Text => "ADBE Text Layer",
                     LayerKind::Shape => "ADBE Vector Layer",
                     LayerKind::Camera => "ADBE Camera Layer",
@@ -489,7 +489,7 @@ struct Trees {
 fn of_kind(kind: LayerKind) -> &'static [Known] {
     let t = trees();
     match kind {
-        LayerKind::Av | LayerKind::Model => &t.av,
+        LayerKind::Av | LayerKind::Model | LayerKind::Sound => &t.av,
         LayerKind::Text => &t.text,
         LayerKind::Shape => &t.shape,
         LayerKind::Camera => &t.camera,

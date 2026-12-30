@@ -82,6 +82,11 @@ pub trait Panel: 'static {
         false
     }
 
+    /// `window.panel` with a `search` opened this panel: show what is found by it.
+    fn search(&mut self, text: &str) {
+        let _ = text;
+    }
+
     /// Handle a command routed to this panel while it is focused (view actions such
     /// as zoom). Return `true` if handled; otherwise the shell tries its own
     /// actions and then the model command registry.

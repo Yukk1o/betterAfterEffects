@@ -381,7 +381,8 @@ pub(super) fn text(data: &[u8]) -> String {
 
 /// Parameter `mn` (`<effect>-NNNN`; 0, the effect's own layer, is none).
 pub(super) fn param(mn: &str, pard: &[u8], pdnm: Option<&str>) -> Option<EffectParamDef> {
-    let id: u32 = match super::paint::PARAMS.iter().find(|(name, _)| *name == mn) {
+    let mut named = super::paint::PARAMS.iter().chain(&super::roto::PARAMS);
+    let id: u32 = match named.find(|(name, _)| *name == mn) {
         Some((_, id)) => *id as u32,
         None => mn.rsplit_once('-')?.1.parse().ok().filter(|id| *id > 0)?,
     };

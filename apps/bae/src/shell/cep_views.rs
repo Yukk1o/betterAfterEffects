@@ -350,6 +350,21 @@ impl CepViews {
         }
     }
 
+    /// The panel whose page has the keyboard.
+    #[cfg(windows)]
+    pub fn with_keyboard(&self) -> Option<&PanelId> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::IsChild;
+        use wry::WebViewExtWindows as _;
+        // SAFETY: plain queries; the pages' windows are alive.
+        let has = |view: &View| unsafe {
+            let (page, focus) = (HWND(view.webview.hwnd().0), GetFocus());
+            page == focus || IsChild(page, focus).as_bool()
+        };
+        self.views.iter().find(|(_, v)| has(v)).map(|(p, _)| p)
+    }
+
     /// The window `panel`'s page is in.
     pub fn viewport_of(&self, panel: &PanelId) -> Option<egui::ViewportId> {
         self.views.get(panel).map(|v| v.parent)
@@ -382,6 +397,7 @@ impl CepViews {
         let (inbox, panel, wake) = (self.inbox.clone(), panel.clone(), wake.clone());
         let [r, g, b, _] = bae_ui::theme::color::PANEL.to_array();
         let [x, y, w, h] = bounds.unwrap_or_default();
+        cep_cut::before_the_first();
         let builder = wry::WebViewBuilder::new();
         #[cfg(windows)]
         let builder = {
@@ -419,9 +435,14 @@ impl CepViews {
         if stored {
             // Then the page ([`Self::open_page`]).
             let url = format!("{}{}", crate::cep::PAGE_ORIGIN, crate::cep::STORED_PATH);
-            return builder.with_url(url).build_as_child(window);
+            let webview = builder.with_url(url).build_as_child(window)?;
+            #[cfg(windows)]
+            pass_on_alt_f4(&webview);
+            return Ok(webview);
         }
         let webview = builder.build_as_child(window)?;
+        #[cfg(windows)]
+        pass_on_alt_f4(&webview);
         open_page(&webview, loaded)?;
         Ok(webview)
     }
@@ -732,6 +753,51 @@ fn watch(webview: &wry::WebView, wake: &Rc<dyn Fn()>) -> Rc<std::cell::Cell<bool
         tracing::warn!("nobody hears of the end of a CEP page: {error}");
     }
     ended
+}
+
+/// Alt+F4 pressed in the page of `webview` closes what it closes elsewhere in the same window:
+/// WebView2 keeps the key to itself and does nothing with it.
+#[cfg(windows)]
+fn pass_on_alt_f4(webview: &wry::WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    };
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_F4;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, PostMessageW, SC_CLOSE, WM_SYSCOMMAND,
+    };
+    use wry::WebViewExtWindows as _;
+    let handler = webview2_com::AcceleratorKeyPressedEventHandler::create(Box::new(|page, key| {
+        let (Some(page), Some(key)) = (page, key) else {
+            return Ok(());
+        };
+        let (mut kind, mut code) = (COREWEBVIEW2_KEY_EVENT_KIND::default(), 0);
+        let mut inside = HWND::default();
+        // SAFETY: each writes what it is asked for; the page's window is alive while it is called.
+        unsafe {
+            key.KeyEventKind(&mut kind)?;
+            key.VirtualKey(&mut code)?;
+            if kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN && code == u32::from(VK_F4.0) {
+                page.ParentWindow(&mut inside)?;
+                key.SetHandled(true)?;
+                let window = GetAncestor(inside, GA_ROOT);
+                PostMessageW(
+                    Some(window),
+                    WM_SYSCOMMAND,
+                    WPARAM(SC_CLOSE as usize),
+                    LPARAM(0),
+                )?;
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: a live WebView of this thread, which is where the handler is called.
+    let added = unsafe { (webview.controller()).add_AcceleratorKeyPressed(&handler, &mut token) };
+    if let Err(error) = added {
+        tracing::warn!("Alt+F4 stays with a CEP page: {error}");
+    }
 }
 
 /// Runs `script` in the view's page.

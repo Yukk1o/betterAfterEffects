@@ -93,6 +93,24 @@ function box(x) {
 mask.setValueAtTime(0, box(10));
 mask.setValueAtTime(2, box(110));
 
+// A shape with a mask, which a parameter of the effect has. (Half as large the second time.)
+var shaped = comp("shaped", 25, 4);
+var drawn = shaped.layers.addShape();
+drawn.name = "a shape";
+var vectors = drawn.property("ADBE Root Vectors Group");
+vectors.addProperty("ADBE Vector Shape - Rect").property("ADBE Vector Rect Size").setValue([W, H]);
+vectors.addProperty("ADBE Vector Graphic - Fill").property("ADBE Vector Fill Color").setValue([0, 0, 0.5, 1]);
+var outline = new Shape();
+outline.vertices = [[-60, -40], [70, -30], [50, 45], [-80, 30]];
+outline.inTangents = [[0, 20], [-20, 0], [0, -20], [20, 0]];
+outline.outTangents = [[20, 0], [0, 20], [-20, 0], [0, -20]];
+outline.closed = true;
+drawn.property("ADBE Mask Parade").addProperty("ADBE Mask Atom").property("ADBE Mask Shape").setValue(outline);
+var along = drawn.property("ADBE Effect Parade");
+try { along.addProperty("BAE Examiner"); } catch (e) { say(e.message); }
+along.property(1).property(1).setValue(6);
+try { along.property(1).property("Path").setValue(1); } catch (e) { say("the path: " + e.message); }
+
 DRAW("drop", drop, [0.5]);
 first.openInViewer();
 CHANGE(fx, 1);
@@ -129,6 +147,10 @@ app.project.bitsPerChannel = 8;
 // What changes the project comes last.
 CHANGE(fx, 20);
 CHANGE(fx, 21);
+CHANGE(fx, 27);
 drop.dropFrame = true;
 DRAW("first", first, [0, 1]);
 DRAW("moving", moving, [1]);
+DRAW("shaped", shaped, [0.5]);
+shaped.resolutionFactor = [2, 2];
+DRAW("small", shaped, [1]);

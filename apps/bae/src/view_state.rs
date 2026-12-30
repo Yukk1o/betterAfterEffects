@@ -118,6 +118,24 @@ fn read_project_plugins_first(app: &App, stage: &Stage) {
     }
 }
 
+/// Reads the installed AE plug-ins that the project uses, for a command that waits for no
+/// others: what is not there afterwards is not on this computer, or does not start.
+pub(crate) fn read_plugins_used(stage: &Stage) {
+    let Some(pending) = bae_app::PendingRegistrations::published() else {
+        return;
+    };
+    let mut names = effects_used(stage);
+    names.retain(|name| {
+        let known = bae_effects::registries::definition(name);
+        bae_aex::catalog::is_needed(name, known.as_deref())
+    });
+    // (The scanner's threads read some of them meanwhile.)
+    pending.first(names.clone());
+    for name in &names {
+        pending.resolve(name);
+    }
+}
+
 /// The match names of the project's effects, each once.
 fn effects_used(stage: &Stage) -> Vec<String> {
     let mut names = Vec::new();
@@ -435,6 +453,45 @@ mod tests {
         quit.store(true, told);
         assert_eq!(next(), Ok(("Vendor Glow", false)));
         scan.join().unwrap();
+    }
+
+    /// An effect in another project that this one references is one of its own: what is
+    /// referenced there in turn, too.
+    #[test]
+    fn effects_of_referenced_projects_are_used() {
+        let registry = bae_model::CommandRegistry::with_builtins();
+        let author = bae_model::AuthorId::new("user:test").unwrap();
+        // A robot with one effect, and a friend from another project.
+        let project = |effect: &str, friend: Option<(&str, Stage)>| {
+            let mut stage = Stage::new();
+            let mut run = |id: &str, params: serde_json::Value| {
+                registry.execute(&mut stage, &author, id, params).unwrap();
+            };
+            let create = |path: &str, kind: &str| json!({"path": path, "prim_type": kind});
+            run("prim.create", create("/robot", "Layer"));
+            run("prim.create", create("/robot/effect", "Effect"));
+            run(
+                "attr.set",
+                json!({"path": "/robot/effect", "attr": "match_name",
+                    "value": {"type": "string", "value": effect}}),
+            );
+            if let Some((file, other)) = friend {
+                run("prim.create", create("/robot/friend", "Layer"));
+                let from = json!([{"project": file, "prim": "/robot"}]);
+                run(
+                    "prim.set_references",
+                    json!({"path": "/robot/friend", "references": from}),
+                );
+                stage.attach_project(file, other);
+            }
+            stage
+        };
+        let far = project("Vendor Far", None);
+        let near = project("Vendor Near", Some(("Far.bae", far)));
+        let own = project("Vendor Own", Some(("Near.bae", near)));
+        let mut used = effects_used(&own);
+        used.sort_unstable();
+        assert_eq!(used, ["Vendor Far", "Vendor Near", "Vendor Own"]);
     }
 
     fn active(app: &App) -> Option<String> {

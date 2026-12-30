@@ -23,7 +23,7 @@ fn wav(file: &std::path::Path, left: i16) {
 }
 
 /// The comp of [`H`] with a sound layer in it, selected.
-fn with_sound(dir: &std::path::Path) -> (H, PrimPath) {
+pub(super) fn with_sound(dir: &std::path::Path) -> (H, PrimPath) {
     let mut h = H::new();
     let file = dir.join("tone.wav");
     wav(&file, 8192);

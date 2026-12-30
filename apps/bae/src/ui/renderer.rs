@@ -311,6 +311,10 @@ impl UiRenderer {
             ),
             _ => Vec::new(),
         };
+        // (On a lost device it ends the program. The window gets another one after this.)
+        if gpu.notice_loss() {
+            return;
+        }
         let mut commands =
             self.renderer
                 .update_buffers(device, queue, &mut encoder, &paint_jobs, &screen);

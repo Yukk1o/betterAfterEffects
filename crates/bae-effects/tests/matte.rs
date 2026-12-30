@@ -933,6 +933,109 @@ fn roto_corrections_follow_each_arrow_and_stop_at_the_next_span() {
     }
 }
 
+/// Someone in striped clothes and on thin legs, one stroke on the first frame. A background
+/// stroke on a later one, beside them or a little over their edge, takes away what is under it
+/// and no more, on that frame and on those after it.
+#[test]
+fn a_roto_correction_beside_a_person_leaves_the_person() {
+    use bae_vision::{STROKES, append_stroke};
+    use glam::{DAffine2, DVec2};
+    const SIZE: [u32; 2] = [320, 180];
+    let step = bae_model::FrameRate::FPS_30.frame_duration();
+    let at = |frame: i64| Time(frame * step.0);
+    let (dark, stripes) = ([0.12, 0.13, 0.2], [[0.75, 0.75, 0.8], [0.2, 0.25, 0.5]]);
+    // Corner, size and colour; the first is on top.
+    let mut person = vec![
+        ([147, 20], [26, 26], [0.75, 0.55, 0.45]),
+        ([139, 96], [16, 60], dark),
+        ([165, 96], [16, 60], dark),
+    ];
+    person.extend((0..5).map(|i| ([135 + 10 * i, 46], [10, 50], stripes[i as usize % 2])));
+    let bars = (0..8).map(|i| ([40 * i + 7, 0], [9, 180], [0.5, 0.62, 0.4]));
+    let behind = bars.chain([([0, 0], SIZE, [0.3, 0.5, 0.7])]);
+    let blocks: Vec<([u32; 2], [u32; 2], [f32; 3])> =
+        person.iter().copied().chain(behind).collect();
+    let scene = |t: Time, fix: (f64, [[f64; 2]; 2])| {
+        let mut sub = RenderComp::new(path("/comps/sub"), SIZE[0], SIZE[1]);
+        for (i, (corner, [width, height], [r, g, b])) in blocks.iter().enumerate() {
+            let mut layer = bae_render::RenderLayer::new(
+                path(&format!("/comps/sub/layers/block{i}")),
+                bae_render::LayerContent::Solid {
+                    color: [*r, *g, *b, 1.],
+                    width: *width,
+                    height: *height,
+                },
+            );
+            let [x, y] = corner.map(f64::from);
+            layer.transform = DAffine2::from_translation(DVec2::new(x, y));
+            sub.layers.push(layer);
+        }
+        let mut strokes = Vec::new();
+        append_stroke(&mut strokes, at(0), 4., &[[160., 30.], [150., 140.]]);
+        append_stroke(&mut strokes, at(3), -fix.0, &fix.1);
+        let mut layer =
+            bae_render::RenderLayer::new(path(CLIP), bae_render::LayerContent::Comp(sub.into()));
+        layer.time = t;
+        // (A name of its own: the tests share what Object Matte keeps, by the effect and the size
+        // of its picture, and `roto_follows_a_moving_subject_from_frame_to_frame` has the same.)
+        layer.effects.push(effect(
+            "roto-beside",
+            bae_vision::ROTO,
+            vec![(STROKES, Value::FloatList(strokes))],
+        ));
+        let mut comp = RenderComp::new(path("/comps/main"), SIZE[0], SIZE[1]);
+        comp.time = t;
+        comp.frame_rate = bae_model::FrameRate::FPS_30;
+        comp.layers.push(layer);
+        comp
+    };
+    let overlap = |frame: &[u8]| {
+        let (mut both, mut either) = (0, 0);
+        for (i, px) in frame.as_chunks::<4>().0.iter().enumerate() {
+            let p = [i as u32 % SIZE[0], i as u32 / SIZE[0]];
+            let truth = (person.iter())
+                .any(|(corner, size, _)| (0..2).all(|k| p[k].wrapping_sub(corner[k]) < size[k]));
+            let got = px[3] > 127;
+            both += i32::from(truth && got);
+            either += i32::from(truth || got);
+        }
+        f64::from(both) / f64::from(either)
+    };
+    for (what, fix) in [
+        ("beside", (4., [[215., 60.], [215., 100.]])),
+        ("over the arm", (4., [[186., 55.], [186., 85.]])),
+        ("wide, over the arm", (10., [[193.5, 55.], [193.5, 85.]])),
+        ("over a leg", (4., [[182., 110.], [182., 140.]])),
+    ] {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        for frame in [2, 3, 4, 8] {
+            let image = pixels(&mut renderer, |t| scene(t, fix), at(frame).as_seconds());
+            let same = overlap(&image);
+            assert!(same > 0.95, "{what}, frame {frame}: {same}");
+        }
+    }
+    // Down the middle one of three stripes of the same colour: that one goes, and stays out
+    // of the later frames. What no stroke touches is put back as it was.
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let fix = (3., [[160., 51.], [160., 90.]]);
+    let whole = 420 * 95 / 100;
+    for frame in [3, 4, 8] {
+        let image = pixels(&mut renderer, |t| scene(t, fix), at(frame).as_seconds());
+        let left = [135, 145, 155, 165, 175].map(|x| {
+            let cells = (50..92).flat_map(|y| (x..x + 10).map(move |x| y * SIZE[0] as usize + x));
+            cells.filter(|i| image[4 * i + 3] > 127).count()
+        });
+        assert!(
+            left[2] < 420 - whole && [0, 1, 3, 4].iter().all(|i| left[*i] > whole),
+            "frame {frame}, of 420 pixels in each stripe: {left:?}"
+        );
+    }
+}
+
 /// A two-coloured subject crosses a striped backdrop, past a look-alike: its
 /// matte goes along from the only frame with strokes, the same whichever
 /// frame is asked for first, and a correction holds from its frame on.

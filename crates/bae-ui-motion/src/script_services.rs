@@ -614,10 +614,12 @@ impl Desktop {
 
     fn gpu(&self) -> Result<Arc<bae_gpu::GpuContext>> {
         let mut gpu = self.0.gpu.lock().unwrap();
-        if gpu.is_none()
+        // Lost: the window gives another (`use_gpu`), or without one the source does.
+        if gpu.as_ref().is_none_or(|gpu| gpu.is_lost())
             && let Some(make) = self.0.gpu_source.lock().unwrap().clone()
         {
             *gpu = Some(make()?);
+            *self.0.sampler.lock().unwrap() = None;
         }
         gpu.clone()
             .ok_or_else(|| "rendering needs the GPU".to_owned())
@@ -1103,6 +1105,10 @@ impl bae_script::ScriptApplication for Desktop {
                     ))
                     .inspect_err(|_| drop(self.0.saves.lock().unwrap().pop_back()))
                 }
+                Some("openComp") => self.post(bae_ui::Invocation::with_params(
+                    bae_ui::action::ids::OPEN_PANEL,
+                    json!({"id": "composition"}),
+                )),
                 Some("openLayer") => self.post(bae_ui::Invocation::with_params(
                     crate::actions::ids::OPEN_LAYER,
                     json!({"layer": args["args"]["layer"]}),

@@ -1697,6 +1697,7 @@ impl<'s, 'o> Planner<'s, 'o> {
             self.set(&mask, "path", Value::Bezier(on.path.clone().into()));
             self.set(&mask, "mode", Value::Enum("none".into()));
             self.set(&path, "text:path", Value::PrimRef(mask));
+            self.set(&path, "text:path_mask_mode", Value::Bool(true));
             let margins = ["text:first_margin", "text:last_margin"];
             for (margin, v) in margins.into_iter().zip(on.margins) {
                 if v != 0.0 {

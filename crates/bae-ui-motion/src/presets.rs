@@ -181,28 +181,6 @@ fn effect_of(path: &Path) -> Option<String> {
     }
 }
 
-/// Whether of a file in a cloud folder (OneDrive, iCloud Drive) only the name
-/// is here: reading any of it fetches all of it.
-fn is_away(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN and _RECALL_ON_DATA_ACCESS.
-        meta.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) != 0
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::macos::fs::MetadataExt as _;
-        // SF_DATALESS.
-        meta.st_flags() & 0x4000_0000 != 0
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = meta;
-        false
-    }
-}
-
 /// A preset file the panel lists. What it holds is read when it is used:
 /// After Effects' own presets alone are hundreds of megabytes.
 #[derive(Clone, Debug)]
@@ -249,7 +227,10 @@ pub(crate) struct AePresets {
 
 #[derive(Default)]
 struct IndexState {
+    /// The user's, then those of plug-ins.
     entries: PresetList,
+    /// How many of them are the user's.
+    users: usize,
     /// The newest first; of an older one, what the newer do not have.
     ae: Arc<[AePresets]>,
     /// The user's own folders in After Effects' documents, of every version.
@@ -266,9 +247,20 @@ struct IndexState {
 /// Finds the folders After Effects has presets in, the newest first.
 pub type FindAe = Box<dyn Fn() -> Vec<bae_aex::PresetFolder> + Send + Sync>;
 
-/// Finds the presets of the plug-ins that are loaded: the plug-in's name, the preset's and
-/// where it is.
-pub type FindPlugged = Box<dyn Fn() -> Vec<(String, String, PathBuf)> + Send + Sync>;
+/// A preset of a plug-in that is loaded.
+#[derive(Clone, Debug)]
+pub struct PluggedPreset {
+    /// The plug-in's name, as it is shown.
+    pub plugin: String,
+    /// The preset's.
+    pub name: String,
+    /// More it is found by: both names in the other language.
+    pub also: String,
+    pub path: PathBuf,
+}
+
+/// Finds them.
+pub type FindPlugged = Box<dyn Fn() -> Vec<PluggedPreset> + Send + Sync>;
 
 /// The startup worker and all panels share one directory snapshot.
 pub(crate) struct PresetIndex {
@@ -293,9 +285,16 @@ impl PresetIndex {
         }
     }
 
-    /// The user's presets: BAE's folder and After Effects' User Presets.
+    /// The user's presets, those of BAE's folder and After Effects' User Presets, and after them
+    /// the plug-ins'.
     pub(crate) fn entries(&self) -> PresetList {
-        self.state.lock().unwrap().entries.clone()
+        self.listed().0
+    }
+
+    /// The same, and how many of them are the user's.
+    pub(crate) fn listed(&self) -> (PresetList, usize) {
+        let state = self.state.lock().unwrap();
+        (state.entries.clone(), state.users)
     }
 
     /// The user's own folders in After Effects' documents, the newest first.
@@ -394,26 +393,40 @@ impl PresetIndex {
         let own = self.state.lock().unwrap().own.clone();
         let mut presets = list(&self.folder);
         presets.extend(own.iter().flat_map(|folder| list(folder)));
-        presets.extend((self.plugged)());
+        let plugged = (self.plugged)();
+        let also: HashMap<PathBuf, String> = (plugged.iter())
+            .map(|p| (p.path.clone(), p.also.to_lowercase()))
+            .collect();
+        let plugged = plugged.into_iter().map(|p| (p.plugin, p.name, p.path));
+        let mut plugged: Vec<_> = plugged.collect();
         let mut seen = std::collections::HashSet::new();
         presets.retain(|(folder, name, path)| {
             let kind = path.extension().map(|x| x.to_ascii_lowercase());
             seen.insert((folder.clone(), name.clone(), kind))
         });
         in_order(&mut presets);
+        in_order(&mut plugged);
+        let users = presets.len();
+        presets.extend(plugged);
         let known: HashMap<&Path, &IndexedPreset> =
             previous.iter().map(|e| (&*e.path, e)).collect();
         let entries = presets.into_iter().map(|(folder, name, path)| {
             let meta = std::fs::metadata(&path).ok();
-            let away = meta.as_ref().is_some_and(is_away);
+            let away = meta.as_ref().is_some_and(bae_platform::disk::is_away);
             let stamp = meta.and_then(|m| Some((m.modified().ok()?, m.len(), away)));
             if stamp.is_some()
                 && let Some(entry) = known.get(path.as_path()).filter(|e| e.stamp == stamp)
+                // (Those of plug-ins are called otherwise in another language.)
+                && (&entry.folder, &entry.name) == (&folder, &name)
             {
                 return (*entry).clone();
             }
+            let mut find = IndexedPreset::found_by(&folder, &name);
+            if let Some(also) = also.get(&path) {
+                find = format!("{find}\n{also}");
+            }
             IndexedPreset {
-                find: IndexedPreset::found_by(&folder, &name),
+                find,
                 folder,
                 name,
                 effect: if away { None } else { effect_of(&path) },
@@ -421,7 +434,9 @@ impl PresetIndex {
                 stamp,
             }
         });
-        self.state.lock().unwrap().entries = entries.collect();
+        let entries = entries.collect();
+        let mut state = self.state.lock().unwrap();
+        (state.entries, state.users) = (entries, users);
     }
 
     pub(crate) fn refresh(self: &Arc<Self>, force: bool) {

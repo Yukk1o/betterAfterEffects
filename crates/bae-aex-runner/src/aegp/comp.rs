@@ -618,6 +618,19 @@ unsafe extern "C" fn create_solid<const WIDE: bool>(
     }
 }
 
+/// AEGP_CreateSolidInComp of AEGP_CompSuite1: as long as the comp.
+unsafe extern "C" fn create_solid_1(
+    name: *const c_void,
+    width: ae::A_long,
+    height: ae::A_long,
+    color: *const ae::AEGP_ColorVal,
+    comp: ae::AEGP_CompH,
+    out: *mut ae::AEGP_LayerH,
+) -> ae::A_Err {
+    // SAFETY: the plug-in's name, colour, handle and out value.
+    unsafe { create_solid::<false>(name, width, height, color, comp, std::ptr::null(), out) }
+}
+
 /// AEGP_CreateCameraInComp: looking at `center`.
 unsafe extern "C" fn create_camera<const WIDE: bool>(
     name: *const c_void,
@@ -887,9 +900,11 @@ unsafe extern "C" fn set_selection(
             _ => return bad(),
         }
     }
+    // (In their order: it is the selection's.)
     let body = format!(
-        "var ids = {ids:?}; for (var i = 1; i <= c.numLayers; i++) {{ var l = c.layer(i), on = false; \
-         for (var k = 0; k < ids.length; k++) if (ids[k] === l.id) on = true; l.selected = on; }}"
+        "var ids = {ids:?}, all = {{}}, i; for (i = 1; i <= c.numLayers; i++) {{ var l = c.layer(i); \
+         if (l.selected) l.selected = false; all[l.id] = l; }} \
+         for (i = 0; i < ids.length; i++) if (all[ids[i]]) all[ids[i]].selected = true;"
     );
     match idle::on_comp(id, &body) {
         Ok(_) => ok(),
@@ -1063,24 +1078,20 @@ fn implemented(version: i32) -> Vec<(&'static str, Stub)> {
             ),
         ]
     };
-    // Selections are AEGP_Collection2H from AEGP_CompSuite4 on (BAE gives
-    // no version 1 collections).
-    let selections: Vec<(&'static str, Stub)> = if at_least(ae::kAEGPCompSuiteVersion4) {
-        vec![
-            f!(
-                "AEGP_GetNewCollectionFromCompSelection",
-                selection,
-                unsafe extern "C" fn(ae::AEGP_PluginID, H, *mut ae::AEGP_Collection2H) -> E
-            ),
-            f!(
-                "AEGP_SetSelection",
-                set_selection,
-                unsafe extern "C" fn(H, ae::AEGP_Collection2H) -> E
-            ),
-        ]
-    } else {
-        Vec::new()
-    };
+    // (AEGP_CollectionH up to AEGP_CompSuite3: the same collections, read by the Collection
+    // suite's version 1.)
+    let selections: [(&'static str, Stub); 2] = [
+        f!(
+            "AEGP_GetNewCollectionFromCompSelection",
+            selection,
+            unsafe extern "C" fn(ae::AEGP_PluginID, H, *mut ae::AEGP_Collection2H) -> E
+        ),
+        f!(
+            "AEGP_SetSelection",
+            set_selection,
+            unsafe extern "C" fn(H, ae::AEGP_Collection2H) -> E
+        ),
+    ];
     let mut fns = vec![
         f!(
             "AEGP_CreateVectorLayerInComp",
@@ -1261,9 +1272,20 @@ fn implemented(version: i32) -> Vec<(&'static str, Stub)> {
     fns.extend(made);
     fns.extend(text);
     fns.extend(selections);
-    // AEGP_CompSuite1 makes solids without a duration.
     if !at_least(ae::kAEGPCompSuiteVersion2) {
         fns.retain(|(name, _)| *name != "AEGP_CreateSolidInComp");
+        fns.push(f!(
+            "AEGP_CreateSolidInComp",
+            create_solid_1,
+            unsafe extern "C" fn(
+                *const c_void,
+                ae::A_long,
+                ae::A_long,
+                *const ae::AEGP_ColorVal,
+                H,
+                *mut L,
+            ) -> E
+        ));
     }
     fns
 }

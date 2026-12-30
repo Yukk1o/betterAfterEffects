@@ -56,6 +56,16 @@ pub struct FontInstance {
     pub prefix: String,
 }
 
+impl FontFace {
+    /// Whether the font counts its weight from 1, the regular one (Apple's first
+    /// variable fonts: Skia, 0.48 to 3.2), not from 100 to 900 as all others.
+    pub(crate) fn weight_from_one(&self) -> bool {
+        let own = self.instance.iter().flat_map(|i| &i.variation);
+        own.clone()
+            .any(|(tag, value)| tag == b"wght" && *value < 10.)
+    }
+}
+
 impl FontInstance {
     /// The style in `name` (`2.500wght_1.100wdth`) when that is the font with
     /// its axes set by hand.
@@ -1040,6 +1050,21 @@ impl FontSystem {
             let name = postscript_name(data.as_ref(), font.index())?;
             (name == *own).then(|| (font.clone(), data))
         })
+    }
+
+    /// Where in `text` the characters are that `face` has no glyph for.
+    pub(crate) fn lacked(&mut self, face: &FontFace, text: &str) -> Vec<std::ops::Range<usize>> {
+        let file = self.file_of(face);
+        let font = file
+            .as_ref()
+            .and_then(|(info, data)| skrifa::FontRef::from_index(data.as_ref(), info.index()).ok());
+        let Some(map) = font.map(|font| font.charmap()) else {
+            return Vec::new();
+        };
+        text.char_indices()
+            .filter(|(_, c)| !c.is_control() && !c.is_whitespace() && map.map(*c).is_none())
+            .map(|(at, c)| at..at + c.len_utf8())
+            .collect()
     }
 
     /// The PostScript name of the installed face `name` stands for: `name`

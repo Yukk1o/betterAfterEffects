@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use bae_model::{AuthorId, EventOrigin, StageEvent};
+use bae_model::{AuthorId, EventOrigin, PrimPath, StageEvent};
 use egui::{Color32, RichText, Ui};
 
 use crate::action::ids;
@@ -23,8 +23,10 @@ use crate::theme::color;
 pub struct HistoryEntry {
     /// Sequence number (monotonic, starting at 1).
     pub seq: u64,
-    /// Command title (English) or a description of the change.
+    /// Command title (English) or what kind of change it was.
     pub label: String,
+    /// What was changed first, when no command's title says what was done.
+    pub path: Option<PrimPath>,
     /// `None` for changes imported from collaborators without author info.
     pub author: Option<AuthorId>,
     pub origin: EventOrigin,
@@ -112,11 +114,18 @@ impl HistoryLog {
             }
             return;
         }
-        let label = label.unwrap_or_else(|| describe(event));
+        let (label, path) = match label {
+            Some(label) => (label, None),
+            None => {
+                let path = event.changes.first().map(|c| c.path().clone());
+                (kind_of(event).to_owned(), path)
+            }
+        };
         inner.seq += 1;
         let entry = HistoryEntry {
             seq: inner.seq,
             label,
+            path,
             author: event.author.clone(),
             origin: event.origin,
             changes: event.changes.len(),
@@ -159,21 +168,13 @@ impl HistoryLog {
     }
 }
 
-/// A label for events without a command title (remote imports, layer stack).
-fn describe(event: &StageEvent) -> String {
-    let what = match event.origin {
+/// What an event without a command's title was (a remote import, the layer stack).
+fn kind_of(event: &StageEvent) -> &'static str {
+    match event.origin {
         EventOrigin::Remote => "Remote change",
         EventOrigin::Stack => "Layer stack change",
-        EventOrigin::Undo => "Undo",
-        EventOrigin::Redo => "Redo",
-        EventOrigin::Local | EventOrigin::Preview => "Change",
-    };
-    // Translated here (the language is fixed at startup): the panel shows labels
-    // through `tr`, which cannot translate a word followed by a path.
-    let what = crate::i18n::tr(what);
-    match event.changes.first() {
-        Some(c) => format!("{what} {}", c.path()),
-        None => what.to_owned(),
+        // (The row says itself that it was undone or redone.)
+        _ => "Change",
     }
 }
 
@@ -298,7 +299,7 @@ impl Panel for HistoryPanel {
                             if self.mine_only && e.author.as_ref() != Some(&me) {
                                 continue;
                             }
-                            entry_row(ui, e, &me, &names);
+                            entry_row(ui, stage, e, &me, &names);
                         }
                     });
             });
@@ -325,7 +326,13 @@ impl HistoryPanel {
     }
 }
 
-fn entry_row(ui: &mut Ui, e: &HistoryEntry, me: &AuthorId, names: &AuthorNames) {
+fn entry_row(
+    ui: &mut Ui,
+    stage: &bae_model::Stage,
+    e: &HistoryEntry,
+    me: &AuthorId,
+    names: &AuthorNames,
+) {
     let (who, who_color) = author_label_named(e.author.as_ref(), me, Some(names));
     ui.horizontal(|ui| {
         let prefix = match e.origin {
@@ -333,7 +340,10 @@ fn entry_row(ui: &mut Ui, e: &HistoryEntry, me: &AuthorId, names: &AuthorNames) 
             EventOrigin::Redo => format!("{} ", tr("Redo")),
             _ => String::new(),
         };
-        ui.label(RichText::new(format!("{prefix}{}", tr(&e.label))).color(color::TEXT));
+        let place = (e.path.as_ref()).and_then(|p| crate::names::place(stage, p));
+        let place = place.map_or_else(String::new, |p| format!(" {p}"));
+        let text = format!("{prefix}{}{place}", tr(&e.label));
+        ui.label(RichText::new(text).color(color::TEXT));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(RichText::new(who).size(10.5).color(who_color));
         });
@@ -379,7 +389,8 @@ mod tests {
         assert_eq!(entries[0].label, "New Composition");
         assert_eq!(entries[0].author.as_ref(), Some(&me));
         assert_eq!(entries[1].author.as_ref(), Some(&agent));
-        assert!(entries[1].label.contains("/Comp2"), "{}", entries[1].label);
+        assert_eq!(entries[1].label, "Change");
+        assert_eq!(entries[1].path, Some("/Comp2".parse().unwrap()));
         assert_eq!(entries[2].origin, EventOrigin::Undo);
         assert_eq!(author_label(Some(&agent), &me).0, "Agent claude-01");
         assert_eq!(author_label(Some(&me), &me).0, "You");

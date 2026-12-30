@@ -52,7 +52,8 @@ fn puppet_pins_are_added_on_a_click_and_dragged_in_one_step() {
     };
     let fx = crate::props::effect_nodes(&h.stage, &solid);
     let (_, fx_children) = labels(&fx[0]);
-    let (mesh, mesh_children) = labels(fx_children.last().unwrap());
+    // (Its Compositing Options are after it.)
+    let (mesh, mesh_children) = labels(&fx_children[fx_children.len() - 2]);
     assert_eq!(mesh, "Mesh 1");
     let names: Vec<String> = mesh_children.iter().map(|n| labels(n).0).collect();
     assert_eq!(names, ["Density", "Expansion", "Deform"]);

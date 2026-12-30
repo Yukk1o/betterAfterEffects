@@ -77,7 +77,13 @@ impl Kept {
     /// The frames hear of the edits up to `now`, of `stage`: those that may have changed are
     /// checked before they are shown. What is of another project, or was drawn from files or
     /// by effects that are others now, goes.
-    pub(super) fn follow(&self, stage: &Stage, now: &SceneKey) {
+    /// (`heard`: [`super::only_heard`].)
+    pub(super) fn follow(
+        &self,
+        stage: &Stage,
+        now: &SceneKey,
+        heard: impl Fn(&bae_model::Change) -> bool,
+    ) {
         let follows = |view: &mut View| {
             if !view.key.same_sources(now) {
                 return false;
@@ -87,7 +93,7 @@ impl Kept {
             };
             for edit in edits {
                 view.frames
-                    .suspect_with(edit, |path| new_layer_span(stage, path));
+                    .suspect_with(edit, |path| new_layer_span(stage, path), &heard);
             }
             view.key.revision = now.revision;
             true

@@ -161,38 +161,45 @@ pub fn rsrc(pipl: &[u8]) -> Vec<u8> {
 /// A `.plugin` bundle at `dir` with one effect, `match_name`, named
 /// `name` in category `Test`, of version `version`.
 pub fn effect_bundle(dir: &Path, match_name: &str, name: &str, version: u32) {
-    bundle(
-        dir,
-        &pipl_props(&[
-            (b"kind", b"eFKT".to_vec()),
-            (b"name", pascal_bytes(name)),
-            (b"catg", pascal_bytes("Test")),
-            (b"mi64", pascal_bytes("EffectMain")),
-            (b"ma64", pascal_bytes("EffectMain")),
-            (b"eVER", (version << 19).to_be_bytes().to_vec()),
-            (b"eMNA", pascal_bytes(match_name)),
-        ]),
-    );
+    bundle(dir, &effect_pipl(match_name, name, version));
+}
+
+/// The PiPL of [`effect_bundle`].
+pub fn effect_pipl(match_name: &str, name: &str, version: u32) -> Vec<u8> {
+    pipl_props(&[
+        (b"kind", b"eFKT".to_vec()),
+        (b"name", pascal_bytes(name)),
+        (b"catg", pascal_bytes("Test")),
+        (b"mi64", pascal_bytes("EffectMain")),
+        (b"ma64", pascal_bytes("EffectMain")),
+        (b"eVER", (version << 19).to_be_bytes().to_vec()),
+        (b"eMNA", pascal_bytes(match_name)),
+    ])
 }
 
 /// An `.aex` for Windows with one effect like [`effect_bundle`]'s, which has nothing to set
 /// and draws nothing. Before it starts Windows wants the libraries `needs`.
 pub fn effect_aex(path: &Path, match_name: &str, name: &str, version: u32, needs: &[&str]) {
+    let pipl = effect_pipl_windows(match_name, name, version);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, library("EffectMain", needs, &pipl)).unwrap();
+}
+
+/// The PiPL of [`effect_aex`].
+pub fn effect_pipl_windows(match_name: &str, name: &str, version: u32) -> Vec<u8> {
     let padded = |text: &str| {
         let mut text = pascal_bytes(text);
         text.resize(text.len().next_multiple_of(4), 0);
         text
     };
-    let pipl = pipl_props_windows(&[
+    pipl_props_windows(&[
         (b"kind", b"TKFe".to_vec()),
         (b"name", padded(name)),
         (b"catg", padded("Test")),
         (b"8664", b"EffectMain\0\0".to_vec()),
         (b"eVER", (version << 19).to_le_bytes().to_vec()),
         (b"eMNA", padded(match_name)),
-    ]);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, library("EffectMain", needs, &pipl)).unwrap();
+    ])
 }
 
 /// A library for 64-bit Windows with the function `exports`, which does nothing and says 0,

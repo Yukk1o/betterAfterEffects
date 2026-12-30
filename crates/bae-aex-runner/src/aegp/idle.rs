@@ -210,8 +210,8 @@ pub(super) fn markers(of: &str) -> Result<Vec<Marker>, ae::A_Err> {
 /// The script function reading a layer's facts (`l`) as JSON (with
 /// [`TO_JSON`] declared).
 const FACTS: &str = "function (l) { if (!l) return ''; var c = l.containingComp; \
-    var kind = l instanceof CameraLayer ? 'camera' : l instanceof LightLayer ? 'light' : \
-    l instanceof TextLayer ? 'text' : l instanceof ShapeLayer ? 'shape' : 'av'; \
+    var kind = l instanceof CameraLayer ? 'camera' : (l instanceof LightLayer ? 'light' : \
+    (l instanceof TextLayer ? 'text' : (l instanceof ShapeLayer ? 'shape' : 'av'))); \
     return j([l.id, c.id, l.index, l.startTime, l.inPoint, l.outPoint, \
     l.stretch, !!l.adjustmentLayer, !!l.threeDLayer, l.width || 0, l.height || 0, kind, \
     c.time, c.frameRate, c.bgColor, l.enabled, l.solo, l.shy, l.locked, !!l.motionBlur, \

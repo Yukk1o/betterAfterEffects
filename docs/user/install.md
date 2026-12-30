@@ -1,11 +1,11 @@
 # 下载和第一次打开
 
-到项目的 [GitHub Releases](https://github.com/FELIXDAD/BetterEffects/releases/tag/v0.2.7) 下载和你的系统对应的文件。请只从这个发布页下载。
+到项目的 [GitHub Releases](https://github.com/FELIXDAD/BetterEffects/releases/tag/v0.2.11) 下载和你的系统对应的文件。请只从这个发布页下载。
 
 | 系统 | 下载这个文件 | 要求 |
 | --- | --- | --- |
-| Mac | `BAE-0.2.7-aarch64-macos.dmg` | Apple 芯片（Apple Silicon），macOS 12 或更新版本 |
-| Windows | `BAE-0.2.7-x86_64-windows.zip` | Windows 10 21H2 或更新版本、Windows 11，64 位（x64），支持 Direct3D 12 的显卡 |
+| Mac | `BAE-0.2.11-aarch64-macos.dmg` | Apple 芯片（Apple Silicon），macOS 12 或更新版本 |
+| Windows | `BAE-0.2.11-x86_64-windows.zip` | Windows 10 21H2 或更新版本、Windows 11，64 位（x64），支持 Direct3D 12 的显卡 |
 
 ## Mac
 
@@ -22,7 +22,7 @@
 
 ## 更新
 
-从 0.2.7 起，BAE 自己能更新。更早的版本要像上面那样手动装一次。
+从 0.2.7 起，BAE 自己能更新。更早的版本要像上面那样手动装一次。Windows 上更新一直连不上、提示里有 0x80092012 的，也要手动装一次 0.2.11 或更新的，以后就能自动更新了。
 
 打开一会儿以后，BAE 会到 GitHub 的发布页看一眼有没有新的正式版，开着时每六小时再看一次。有新版就在后台悄悄下好、检查好，这时你照常干活；播放、渲染和存盘的时候它会停下来让路。全部准备好了，主窗口右下角才出一个小框“BAE 某某版已经准备好”：
 
@@ -51,4 +51,4 @@
 
 ## 各版本的说明
 
-系统要求、首次打开的提示和已知问题见各版本的发布说明：[0.2.7](../releases/0.2.7.md) · [0.2.6](../releases/0.2.6.md) · [0.2.5](../releases/0.2.5.md) · [0.2.4](../releases/0.2.4.md) · [0.2.3](../releases/0.2.3.md) · [0.2.2](../releases/0.2.2.md) · [0.2.1](../releases/0.2.1.md) · [0.2.0](../releases/0.2.0.md) · [0.1.0](../releases/0.1.0.md) · [0.0.1](../releases/0.0.1.md)
+系统要求、首次打开的提示和已知问题见各版本的发布说明：[0.2.11](../releases/0.2.11.md) · [0.2.10](../releases/0.2.10.md) · [0.2.9](../releases/0.2.9.md) · [0.2.8](../releases/0.2.8.md) · [0.2.7](../releases/0.2.7.md) · [0.2.6](../releases/0.2.6.md) · [0.2.5](../releases/0.2.5.md) · [0.2.4](../releases/0.2.4.md) · [0.2.3](../releases/0.2.3.md) · [0.2.2](../releases/0.2.2.md) · [0.2.1](../releases/0.2.1.md) · [0.2.0](../releases/0.2.0.md) · [0.1.0](../releases/0.1.0.md) · [0.0.1](../releases/0.0.1.md)

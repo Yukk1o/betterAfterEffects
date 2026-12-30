@@ -70,6 +70,8 @@ mod opengl;
 mod param_utils;
 mod paths;
 mod sample;
+#[cfg(test)]
+mod shape;
 mod spy;
 pub mod stay;
 #[rustfmt::skip]

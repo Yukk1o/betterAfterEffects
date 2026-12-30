@@ -93,7 +93,12 @@ impl PenState {
 
     /// A Pen vertex or Convert Vertex drag is in progress: keys belong to it.
     pub(crate) fn busy(&self) -> bool {
-        self.convert.is_some() || self.drawing.as_ref().is_some_and(|d| d.placing.is_some())
+        self.convert.is_some() || self.places_point()
+    }
+
+    /// The button is down on a point of the path being drawn.
+    pub(super) fn places_point(&self) -> bool {
+        self.drawing.as_ref().is_some_and(|d| d.placing.is_some())
     }
 }
 

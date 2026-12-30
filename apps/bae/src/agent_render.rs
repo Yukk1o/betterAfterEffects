@@ -26,6 +26,8 @@ enum Gpu {
     App(Option<Arc<GpuContext>>),
     /// `bae mcp`: a headless device made at the first render.
     Headless(GpuContextDescriptor),
+    /// The one it made: nobody else replaces it once it is lost.
+    Own(Arc<GpuContext>),
 }
 
 /// Renders comp frames for agents on the GPU.
@@ -127,7 +129,8 @@ impl GpuFrames {
         }
     }
 
-    /// The GPU frames are drawn on, made now when there is none yet.
+    /// The GPU frames are drawn on, made now when there is none yet or, without a
+    /// window, the last one was lost.
     pub fn gpu(&self) -> Result<Arc<GpuContext>, RenderError> {
         let mut gpu = lock(&self.gpu);
         match &mut *gpu {
@@ -138,8 +141,18 @@ impl GpuFrames {
             Gpu::Headless(desc) => {
                 let made = GpuContext::new_headless(desc.clone())
                     .map_err(|e| RenderError::Unsupported(format!("no GPU: {e}")))?;
-                *gpu = Gpu::App(Some(made.clone()));
+                *gpu = Gpu::Own(made.clone());
                 Ok(made)
+            }
+            Gpu::Own(own) => {
+                if own.is_lost() {
+                    let info = own.lost_info().map(|i| i.message).unwrap_or_default();
+                    tracing::warn!("GPU device lost ({info}); making another");
+                    *own = own
+                        .recreate()
+                        .map_err(|e| RenderError::Unsupported(format!("no GPU: {e}")))?;
+                }
+                Ok(own.clone())
             }
         }
     }
@@ -359,6 +372,40 @@ fn warm_scene() -> Result<(Stage, bae_model::PrimPath), bae_render::RenderError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a window nobody makes a new device after a loss: the next frame does.
+    /// (Not on Windows, where a second device beside the other tests' can crash.)
+    #[cfg(not(windows))]
+    #[test]
+    fn a_lost_device_is_replaced() {
+        let app = bae_app::AppBuilder::new().build();
+        let desc = GpuContextDescriptor::default().with_env();
+        if GpuContext::new_headless(desc.clone()).is_err() {
+            return;
+        }
+        let frames = GpuFrames::new(&app, Gpu::Headless(desc), None);
+        let (stage, comp) = warm_scene().unwrap();
+        let req = FrameRequest {
+            comp,
+            frame: 0,
+            time: Time::ZERO,
+            width: 8,
+            height: 8,
+            frame_count: 30,
+        };
+        let first = frames.render(&stage, &req).unwrap();
+        let gpu = frames.gpu().unwrap();
+        gpu.device().destroy();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !gpu.is_lost() && std::time::Instant::now() < end {
+            let _ = gpu.device().poll(bae_gpu::wgpu::PollType::Poll);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(gpu.is_lost());
+        let second = frames.render(&stage, &req).unwrap();
+        assert_eq!(first.pixel(4, 4), second.pixel(4, 4));
+        assert!(!Arc::ptr_eq(&gpu, &frames.gpu().unwrap()));
+    }
 
     /// A solid in a comp comes back where it is, in its colour, over the comp
     /// background, at the asked size (skipped without a GPU).

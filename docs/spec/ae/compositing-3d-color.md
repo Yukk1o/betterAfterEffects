@@ -1290,7 +1290,7 @@
 - **What it does:** Decides which 3D layer appears in front in a 3D group: by depth from the camera, not by Timeline stacking order.
 - **Exact semantics:**
   - Inside one 3D group (AE-CMP-406) the Classic 3D renderer composites layers by camera-space depth per pixel (it resolves intersections, AE-CMP-405), so the visible result equals: for every comp pixel, collect each layer fragment covering it with its camera-space depth `zc`, sort far→near, composite with each layer's opacity and blend mode.
-  - Ties (exactly coplanar layers, or equal depth at a pixel): the layer higher in the Timeline stacking order (lower index) is in front. Measured in AE 26.2.1 by 04: "equal" means within about 1 px of depth along the view ray — the seam of a layer crossing a camera-facing one at 45° sits one pixel into the lower layer's half.
+  - Ties (exactly coplanar layers, or equal depth at a pixel): the layer higher in the Timeline stacking order (lower index) is in front. "Exactly" is meant literally (measured, AE 26.2.1, Mac, 2026-12-29): of two parallel layers seen from 556 px away the nearer one is in front from 0.0001 px on, facing the camera, turned or seen from behind; 0.00001 px apart, or 0.001 px apart 4556 px away, they count as coplanar.
   - Non-intersecting whole-layer ordering, where AE needs one (e.g. for the CPU legacy path and for shadows): sort by camera-space distance of the layer's centre. UNVERIFIED: AE documentation never states whether layer centre or anchor point is used; community reports favour the layer bounding-box centre for Classic 3D. BAE decision: use per-pixel depth (exact) so the question only affects AE-incompatible corner cases.
   - Semi-transparent layers composite correctly in depth order (no order-dependent artefacts) because sorting is per fragment.
   - 2D layers inside the comp are never depth-sorted; they composite by stacking order and split 3D groups.
@@ -1305,6 +1305,8 @@
   - Occurs only between 3D layers rendered in the same 3D group with the Classic 3D (or C4D/Advanced 3D) renderer.
   - Does **not** occur between layers separated by any group-breaking layer (AE-CMP-406), or between a 3D layer and a layer inside a non-collapsed precomp.
   - The intersection edge is antialiased per the layer's Quality setting (Best = antialiased).
+  - Where the edge is (measured, AE 26.2.1, Mac, 2026-12-29: 24 directions of the edge, angles between the layers of 2° to 90°, comps 400 to 1920 wide, other lenses and distances; the rule fits all within 0.02 px). Let a layer's nearness at a pixel be zoom ÷ depth. Each layer's nearness is read one pixel farther left where the layer's right side is the nearer one, and one pixel farther up where its bottom is; the higher layer gets 0.0001 more. The layer with the greater nearness shows. So a layer turned by 45° through one that faces the camera is cut 1 px to the right of the line where they meet when its right side is the nearer one, and on the line when its left side is; at 2° the higher layer has 1.6 px more.
+  - That is Classic 3D. Advanced 3D (`ADBE Calder`, measured the same day) cuts layers right on the line where they meet, whichever is higher. Parallel layers there are told apart from somewhere between 0.001 and 0.01 px on; nearer than that their pixels are mixed.
   - Shadows cast across intersections leave a gap near the intersection line whose width depends on the shadow-map resolution (AE-CMP-408).
 - **Priority:** P0
 - **Owner:** bae-render

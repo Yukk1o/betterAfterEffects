@@ -8,13 +8,14 @@ use bae_ui::theme::{self, color};
 use bae_ui::{Accessible as _, dialog, tr, widgets};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
-use crate::panel::{MarketPanel, PAD};
+use crate::panel::{MarketPanel, PAD, Shelf};
+use crate::place::{self, Place};
 use crate::service::Service;
 
 const GAP: f32 = 14.0;
 const NARROWEST: f32 = 214.0;
-/// Below the picture: the name, who made it, two lines of what it is.
-const TEXT_H: f32 = 92.0;
+/// Below the picture: the name, two lines of what it is, who made it, and where it is.
+const TEXT_H: f32 = 122.0;
 const RADIUS: f32 = 6.0;
 
 /// What the button of a plug-in is for now.
@@ -25,6 +26,8 @@ pub(crate) enum Offer {
     /// So much of it is here.
     Working(f32),
     There,
+    /// It came with BAE.
+    BuiltIn,
     Disabled,
 }
 
@@ -37,6 +40,7 @@ pub(crate) fn offer(service: &Service, id: &str) -> Offer {
         None => Offer::Install,
         Some(_) if state.update(id).is_some() => Offer::Update,
         Some(there) if !there.enabled => Offer::Disabled,
+        Some(there) if there.built_in => Offer::BuiltIn,
         Some(_) => Offer::There,
     }
 }
@@ -83,9 +87,13 @@ pub(crate) fn offer_button(ui: &mut Ui, offer: Offer, name: &str) -> bool {
             ui.ctx().request_repaint_after_secs(0.1);
             resp.clicked()
         }
-        Offer::There | Offer::Disabled => {
-            let there = offer == Offer::There;
-            let text = tr(if there { "Installed" } else { "Disabled" });
+        Offer::There | Offer::BuiltIn | Offer::Disabled => {
+            let there = offer != Offer::Disabled;
+            let text = tr(match offer {
+                Offer::There => "Installed",
+                Offer::BuiltIn => "Comes with BAE",
+                _ => "Disabled",
+            });
             let galley =
                 ui.painter()
                     .layout_no_wrap(text.to_owned(), theme::body(), Color32::WHITE);
@@ -111,16 +119,11 @@ impl MarketPanel {
         match offer {
             Offer::Install | Offer::Update => service.install(id),
             Offer::Working(_) => service.stop(id),
-            Offer::There | Offer::Disabled => {}
+            Offer::There | Offer::BuiltIn | Offer::Disabled => {}
         }
     }
 
-    pub(crate) fn cards_ui(
-        &mut self,
-        ui: &mut Ui,
-        service: &Arc<Service>,
-        category: Option<&'static str>,
-    ) {
+    pub(crate) fn cards_ui(&mut self, ui: &mut Ui, service: &Arc<Service>, shelf: Shelf) {
         let (catalog, looking, offline) = {
             let state = service.state();
             (state.catalog.clone(), state.looking, state.offline.clone())
@@ -152,7 +155,15 @@ impl MarketPanel {
             }
             return;
         };
-        let found = catalog.search(&self.search, category);
+        let mut found = catalog.search(&self.search, shelf.category);
+        found.retain(|listing| shelf.has(listing));
+        if self.search.trim().is_empty() {
+            // (What is not there yet comes first: the rest is found where it is used.)
+            let state = service.state();
+            let ours = |l: &&Listing| state.installed(&l.id).is_some_and(|i| i.built_in);
+            let (ours, others): (Vec<_>, Vec<_>) = found.into_iter().partition(ours);
+            found = others.into_iter().chain(ours).collect();
+        }
         if found.is_empty() {
             if !is_address {
                 let text = tr(
@@ -170,7 +181,7 @@ impl MarketPanel {
         let rows = found.len().div_ceil(columns);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .id_salt(("market cards", category))
+            .id_salt(("market cards", shelf))
             .show_viewport(ui, |ui, view| {
                 let height = rows as f32 * (size.y + GAP) + 6.0;
                 let (all, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -261,18 +272,123 @@ impl MarketPanel {
         let about = lines(p, words, text.width(), 2, ink);
         p.galley(pos2(text.left(), row.bottom() + 5.0), about, ink);
         let by = format!("{} · {}", listing.author.name, kind_title(listing));
+        let mut foot = text;
+        foot.min.y = text.bottom() - dialog::CONTROL_H + 4.0;
         p.text(
-            text.left_bottom() + vec2(0.0, 2.0),
+            foot.left_top() - vec2(0.0, 5.0),
             Align2::LEFT_BOTTOM,
             by,
             theme::small(),
             color::TEXT_DIM,
         );
+        let mut foot = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(foot)
+                .id_salt((&listing.id, "where"))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        self.where_ui(&mut foot, service, listing);
         if taken {
             Self::take(service, offer, &listing.id);
         } else if resp.clicked() {
             self.open(&listing.id);
         }
+    }
+}
+
+impl MarketPanel {
+    /// The last line of a card: where it is or will be, and the button for its kind.
+    fn where_ui(&mut self, ui: &mut Ui, service: &Arc<Service>, listing: &Listing) {
+        let name = listing.name.get();
+        let there = service.state().installed(&listing.id).cloned();
+        let Some(there) = there else {
+            let text = tr("Will be in {place}");
+            let text = text.replace("{place}", &place::of_kind(listing.kind));
+            line_ui(ui, &text, color::TEXT_DIM);
+            return;
+        };
+        if !there.enabled {
+            let enable = dialog::pill(ui, tr("Enable"), false, true);
+            let label = format!("{} {name}", tr("Enable"));
+            if enable.labeled(egui::WidgetType::Button, &label).clicked() {
+                service.enable(&listing.id, true);
+            }
+            if there.too_slow {
+                line_ui(ui, tr(TOO_SLOW), color::TRAFFIC_CLOSE);
+            }
+            return;
+        }
+        let places = place::places(&there);
+        // (Of several one is chosen on its page.)
+        if let [one] = &places[..] {
+            self.place_button(ui, one);
+        }
+        if let Some((at, shows)) = place::together(&there, &places) {
+            self.place_link(ui, &at, shows);
+        }
+    }
+
+    /// The button for something in a plug-in: onto the selected layers, run, a new project.
+    pub(crate) fn place_button(&mut self, ui: &mut Ui, place: &Place) {
+        let button = &place.button;
+        let ready = !button.wants_layers || self.has_layers;
+        let mut resp = dialog::pill(ui, tr(button.text), false, ready);
+        if !ready {
+            // (A click on it is answered, and is none on what is behind it.)
+            resp = resp.interact(Sense::click());
+        }
+        let label = format!("{} {}", tr(button.text), place.name);
+        let resp = resp.labeled(egui::WidgetType::Button, &label);
+        let first = tr("Select a layer first.");
+        if resp.clicked() {
+            self.wanted.push(match ready {
+                true => button.does.clone(),
+                false => bae_ui::Invocation::with_params(
+                    bae_ui::action::ids::NOTICE,
+                    serde_json::json!({ "text": first }),
+                ),
+            });
+        } else if !ready {
+            resp.on_hover_text(first);
+        }
+    }
+
+    /// Where something is: a click opens it there, if that can be.
+    pub(crate) fn place_link(&mut self, ui: &mut Ui, at: &str, shows: Option<bae_ui::Invocation>) {
+        let Some(shows) = shows else {
+            line_ui(ui, at, color::TEXT_DIM);
+            return;
+        };
+        let ink = color::ACCENT;
+        let galley = lines(ui.painter(), at, ui.available_width(), 1, ink);
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::click());
+        let resp = resp.labeled(egui::WidgetType::Link, at);
+        let ink = if resp.hovered() {
+            color::ACCENT_HOVER
+        } else {
+            ink
+        };
+        let pos = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+        ui.painter()
+            .galley_with_override_text_color(pos, galley, ink);
+        if resp.on_hover_text(at).clicked() {
+            self.wanted.push(shows);
+        }
+    }
+}
+
+pub(crate) const TOO_SLOW: &str = "Too slow for this graphics card, switched off";
+
+/// `text` in what is left of a row, cut where it ends.
+fn line_ui(ui: &mut Ui, text: &str, ink: Color32) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    let resp = resp.labeled(egui::WidgetType::Label, text);
+    let galley = lines(ui.painter(), text, rect.width(), 1, ink);
+    let pos = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    let whole = !galley.elided;
+    ui.painter().galley(pos, galley, ink);
+    if !whole {
+        resp.on_hover_text(text);
     }
 }
 
@@ -375,23 +491,14 @@ fn strip(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
 /// Somebody typed or pasted where a repository is: installing from it, and whose it is.
 fn address_ui(ui: &mut Ui, service: &Arc<Service>, address: &Address) {
     let offer = offer_from(service, address);
-    let failed = service
-        .state()
-        .failed
-        .get(&address.repository.key())
-        .cloned();
+    let failed = service.state().failed.get(&address.to_string()).cloned();
     let bold = theme::bold(ui.ctx(), 12.5).unwrap_or_else(theme::body);
     let title = tr("Install {repository} from GitHub");
     let title = title.replace("{repository}", &address.to_string());
-    let (about, ink) = match failed {
-        Some(problem) => (problem, color::TRAFFIC_CLOSE),
-        None => {
-            let text = tr("Published by {owner}. Nobody at BAE has looked at it.");
-            let text = text.replace("{owner}", address.repository.owner());
-            let text = format!("{text} {}", tr(bae_market::github::MAY_HANG));
-            (text, color::TEXT_DIM)
-        }
-    };
+    // (Whose it is stays there when something went wrong: another try is one click away.)
+    let whose = tr("Published by {owner}. Nobody at BAE has looked at it.");
+    let whose = whose.replace("{owner}", address.repository.owner());
+    let whose = format!("{whose} {}", tr(bae_market::github::MAY_HANG));
     strip(ui, |ui| {
         // (Two lines high: the button is in the middle of both.)
         let size = vec2(ui.available_width(), 34.0);
@@ -407,7 +514,11 @@ fn address_ui(ui: &mut Ui, service: &Arc<Service>, address: &Address) {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 let title = egui::RichText::new(title).font(bold);
                 ui.add(egui::Label::new(title.color(color::TEXT_STRONG)).truncate());
-                ui.add(egui::Label::new(egui::RichText::new(about).color(ink)).wrap());
+                let failed = failed.map(|problem| (problem, color::TRAFFIC_CLOSE));
+                let whose = Some((whose, color::TEXT_DIM));
+                for (text, ink) in failed.into_iter().chain(whose) {
+                    ui.add(egui::Label::new(egui::RichText::new(text).color(ink)).wrap());
+                }
             });
         });
     });

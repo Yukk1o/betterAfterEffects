@@ -77,6 +77,11 @@ pub(crate) fn run(plugin: &str, script: &PluginScript) -> ScriptOutcome {
     }
 }
 
+/// Whether a plug-in waits for one of its scripts.
+pub fn waiting() -> bool {
+    !ASKED.lock().is_empty()
+}
+
 /// Runs the scripts that wait: `script` gets the plug-in's name and what it asked for.
 pub(super) fn serve(script: &mut dyn FnMut(&str, &PluginScript) -> ScriptOutcome) {
     loop {
@@ -127,7 +132,9 @@ mod tests {
 
         let clicked = std::thread::spawn(move || run("Effect", &script("app.version")));
         wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(waiting());
         serve(&mut |plugin, asked| (Ok(format!("{plugin} ran {}", asked.source)), 7));
+        assert!(!waiting());
         let outcome = clicked.join().unwrap();
         assert_eq!(outcome, (Ok("Effect ran app.version".into()), 7));
         serve(&mut |_, _| unreachable!("it ran once"));

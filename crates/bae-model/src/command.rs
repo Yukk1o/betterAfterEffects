@@ -161,6 +161,19 @@ pub struct CommandOutput {
     pub event: StageEvent,
 }
 
+/// What runs at the end of every command ([`after_each_command`]).
+type AfterEach = fn(&mut Transaction<'_>, usize) -> Result<(), CommandError>;
+
+static AFTER_EACH: std::sync::OnceLock<AfterEach> = std::sync::OnceLock::new();
+
+/// `f` runs at the end of every command, in the same step: for what goes with a change whoever
+/// makes it, a person, a script or an agent, by whatever command and from whatever registry. It
+/// gets where in [`Transaction::changes`] those of the command begin (a step can have several).
+/// There is one; later ones do not count.
+pub fn after_each_command(f: AfterEach) {
+    let _ = AFTER_EACH.set(f);
+}
+
 struct Typed<C: Command> {
     cmd: C,
     info: CommandInfo,
@@ -185,7 +198,11 @@ impl<C: Command> DynCommand for Typed<C> {
                 command: C::ID.to_owned(),
                 message: e.to_string(),
             })?;
+        let since = tx.changes().len();
         let out = self.cmd.run(tx, params)?;
+        if let Some(after) = AFTER_EACH.get() {
+            after(tx, since)?;
+        }
         serde_json::to_value(out).map_err(|e| CommandError::Failed(e.to_string()))
     }
 }

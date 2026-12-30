@@ -65,7 +65,7 @@ use bae_sync::{BranchId, CheckpointId, Line, Lines, ProjectDocs, RevertScope, Ve
 use bae_ui::Invocation;
 use bae_ui::action::ids;
 use bae_ui::history::HistoryLog;
-use bae_ui_collab::SharedVersions;
+use bae_ui_collab::{MERGE_LABEL, RESTORE_LAYER_LABEL, SharedVersions, shown_label};
 
 use crate::i18n::tr;
 use bae_model::UNDO_GROUP;
@@ -1149,7 +1149,7 @@ impl Document {
         let stage = &mut self.project.stage;
         let label = |text: Option<&str>| {
             if let (Some(log), Some(text)) = (&self.history, text) {
-                log.label_next(text);
+                log.label_next(shown_label(text));
             }
         };
         let mut output = serde_json::Value::Null;
@@ -1887,10 +1887,7 @@ impl Document {
             if let Some(log) = &log {
                 // "claude-code: Create Layer": History shows the command's name
                 // in the UI language.
-                log.label_next(match label.split_once(": ") {
-                    Some((agent, title)) => format!("{agent}: {}", tr(title)),
-                    None => tr(label).to_owned(),
-                });
+                log.label_next(shown_label(label));
             }
             written.borrow_mut().push(label.to_owned());
         };
@@ -3552,38 +3549,6 @@ impl bae_agent::Branches for Document {
         }))
     }
 }
-
-/// An undo label as the Edit menu shows it: a restored version's ("revert
-/// to <name>", `bae-sync`'s) as "Restore “<name>”".
-fn shown_label(label: &str) -> String {
-    if let Some(name) = label.strip_prefix(MERGE_LABEL) {
-        return tr("Merge “{name}”").replace("{name}", name.trim_matches(['“', '”']));
-    }
-    if let Some(name) = label.strip_prefix(RESTORE_LAYER_LABEL) {
-        return tr("Restore Layer “{name}”").replace("{name}", name.trim_matches(['“', '”']));
-    }
-    if let Some(what) = label.strip_prefix(bae_sync::activity::GO_BACK_LABEL) {
-        return tr("Go Back to Before {what}").replace("{what}", what);
-    }
-    if let Some(what) = label.strip_prefix(bae_sync::activity::UNDO_ONE_LABEL) {
-        return tr("Revert {what}").replace("{what}", what);
-    }
-    match label.strip_prefix("revert to ") {
-        Some(rest) if rest.starts_with("automatic snapshot ") => {
-            tr("Restore Automatic Snapshot").to_owned()
-        }
-        Some(name) => tr("Restore “{name}”").replace("{name}", name),
-        None => label.to_owned(),
-    }
-}
-
-/// Start of a merge's undo label (`merge “<source>”`; the Edit menu shows
-/// it localized).
-pub const MERGE_LABEL: &str = "merge ";
-
-/// Start of a restored layer's undo label (`restore layer “<name>”`;
-/// localized like [`MERGE_LABEL`]).
-pub const RESTORE_LAYER_LABEL: &str = "restore layer ";
 
 /// What a rollback goes back to ([`Document::begin_restore`]).
 pub enum RestoreRequest {

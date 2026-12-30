@@ -1306,6 +1306,60 @@ fn viewers_apply_the_display_transform() {
     assert_eq!(shown(&mut renderer), raw);
 }
 
+/// A display nobody has drawn for: its first frame came out unconverted, and the viewer kept it as
+/// a frame of that display (seen when OCIO was switched on in Project Settings). A thread that
+/// draws compiles what it needs; the UI thread's frames are incomplete until it is there.
+#[test]
+fn the_first_frame_for_a_display_has_its_colours() {
+    use bae_color::{ColorOp, ColorTransform, TransferFunction};
+    let Some(gpu) = gpu() else { return };
+    let mut renderer = Renderer::new(gpu.clone());
+    let mut comp = RenderComp::new(p("/comps/main"), 16, 16);
+    comp.layers = vec![bae_render::RenderLayer::new(
+        p("/comps/main/layers/grey"),
+        bae_render::LayerContent::Solid {
+            color: [0.5, 0.5, 0.5, 1.0],
+            width: 16,
+            height: 16,
+        },
+    )];
+    let draw = |renderer: &mut Renderer| {
+        let alpha = OutputAlpha::Premultiplied;
+        let (frame, target) = renderer
+            .render_frame_output(&comp, &RenderRequest::full(), None, alpha, None)
+            .unwrap();
+        let pixels = bae_gpu::transfer::read_texture(&gpu, target.view().texture()).unwrap();
+        (frame, i32::from(pixels.pixel(8, 8)[0]))
+    };
+    assert!((draw(&mut renderer).1 - 128).abs() <= 1);
+    // (Pipelines are shared: a transform of another structure for each thread.)
+    let mut quarter = ColorTransform::default();
+    quarter.push(ColorOp::Clamp {
+        min: 0.0,
+        max: 0.25,
+    });
+    renderer.set_display_transform(Some(&quarter));
+    let (frame, grey) = draw(&mut renderer);
+    assert!(!frame.incomplete && (grey - 64).abs() <= 1, "{grey}");
+
+    let mut dark = quarter.clone();
+    dark.push(ColorOp::Decode(TransferFunction::Srgb));
+    renderer.set_display_transform(Some(&dark));
+    bae_render::set_interactive_thread(true);
+    let started = std::time::Instant::now();
+    let (first, _) = draw(&mut renderer);
+    let mut last = (first.incomplete, 0);
+    while last.0 && started.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let (frame, grey) = draw(&mut renderer);
+        assert!(!frame.incomplete || frame.content_key.is_none());
+        last = (frame.incomplete, grey);
+    }
+    bae_render::set_interactive_thread(false);
+    assert!(first.incomplete && first.content_key.is_none());
+    assert!(!last.0 && (last.1 - 13).abs() <= 1, "{last:?}");
+}
+
 /// Layer > Quality > Sampling against AE 26.2.1: an 8×4 step image (0 0 0 255
 /// 255 0 0 0) at 1000 %; row 20 across the rising edge. Bilinear ramps
 /// linearly; Bicubic is Keys' cubic with a = −0.75 (AE's values exactly).

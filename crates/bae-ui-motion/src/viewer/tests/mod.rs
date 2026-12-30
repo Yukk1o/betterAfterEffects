@@ -562,6 +562,7 @@ fn tool_action(h: &H, id: &str, params: serde_json::Value) -> PanelRequests {
     requests
 }
 
+mod comp_length;
 mod context_menu;
 mod continuity;
 mod display;
@@ -571,6 +572,7 @@ mod first_drag;
 mod free_transform;
 mod guides;
 mod masks;
+mod mesh_points;
 mod motion_sketch;
 mod navigation;
 mod navigator;
@@ -583,5 +585,6 @@ mod selection;
 mod shape_tools;
 mod tools;
 mod type_tool;
+mod under_expression;
 mod view3d;
 mod view_options;

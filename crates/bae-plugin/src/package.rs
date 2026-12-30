@@ -156,7 +156,7 @@ impl Package {
         Self::load_with(source, true)
     }
 
-    /// [`Self::load`] of a package that is part of BAE: a release does not compile its
+    /// [`Self::load`] of a package that is part of BAE, in the program or beside it: a release does not compile its
     /// shaders only to see whether they can be. That took most of the time every start
     /// spent before the window; debug builds, and with them the tests, still do it.
     pub fn load_builtin(source: &dyn PackageSource) -> Result<Package, Vec<Diagnostic>> {
@@ -270,6 +270,20 @@ impl Package {
             );
         }
         out
+    }
+
+    /// The project templates in it, for a package on the disk.
+    pub(crate) fn template_entries(&self) -> Vec<crate::scripts::TemplateEntry> {
+        let Some(root) = &self.root else {
+            return Vec::new();
+        };
+        let entry = |t: &crate::manifest::FileDecl| crate::scripts::TemplateEntry {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            name_zh: (self.locale.get(&["template", &t.id, "name"])).map(str::to_owned),
+            path: t.file.split('/').fold(root.clone(), |p, s| p.join(s)),
+        };
+        self.manifest.templates.iter().map(entry).collect()
     }
 
     /// The plugin id.

@@ -156,10 +156,11 @@ def without_after_effects(results, program, package, out):
         def explorer():
             return [(w, *what) for w, what in windows().items() if w not in there and what[0] == "CabinetWClass"]
 
-        shown = until(explorer, 30, None) or []
+        name = os.path.basename(program)
+        # (Its window is there before it is called as the folder is.)
+        shown = until(lambda: [w for w in explorer() if name in w[-1]], 30, None) or explorer()
         time.sleep(2)
         bae.shot("folder")
-        name = os.path.basename(program)
         results.add(any(name in title for *_, title in shown), f"its link opens the folder {name}: {shown}")
         for window, *_ in shown:
             U.PostMessageW(window, 0x0010, 0, 0)

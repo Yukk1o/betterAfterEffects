@@ -10,7 +10,7 @@
 //! the group and button rows, always); AE takes the others' defaults.
 
 use super::super::{
-    Fields, arbitrary_map, lumetri, mesh_warp, old_text, paint, profiles, puppet, shown,
+    Fields, arbitrary_map, lumetri, mesh_warp, old_text, paint, profiles, puppet, roto, shown,
 };
 use super::ae_params::{AE_PARAMS, KINDS};
 use super::definitions::{Definition, Definitions};
@@ -389,6 +389,7 @@ pub(super) fn param_name(mn: &str, id: u32) -> String {
     let own: &[(&str, i32)] = match mn {
         paint::EFFECT => &paint::PARAMS,
         puppet::EFFECT => &puppet::PARAMS,
+        roto::EFFECT => &roto::PARAMS,
         _ => &[],
     };
     match own.iter().find(|(_, n)| *n as u32 == id) {
@@ -932,7 +933,11 @@ impl Chunks {
                 {
                     let starts = p.def.map_or(0, |p| p.flags.default_ref);
                     let (tag, id) = match (p.kind, value) {
-                        (LAYER, Some(Value::PrimRef(r))) => (b"tdpi", layer_id(r.as_str())),
+                        // (One that is gone: where it starts, as AE has it.)
+                        (LAYER, Some(Value::PrimRef(r))) => {
+                            let own = (starts == OWN_LAYER).then_some(layer);
+                            (b"tdpi", layer_id(r.as_str()).or(own))
+                        }
                         (LAYER, _) if p.attr.is_none() && starts == OWN_LAYER => {
                             (b"tdpi", Some(layer))
                         }
@@ -1285,7 +1290,7 @@ mod tests {
     /// AE starts it on one (Stroke's Path: the first); one that has a mask is
     /// written with that mask's id, one left at AE's start is left out. A layer
     /// is always written, as in AE's own files: the effect's own too, which a
-    /// parameter nobody touched starts on.
+    /// parameter nobody touched starts on, and one whose layer is gone.
     #[test]
     fn references_are_written_where_ae_would_start_elsewhere() {
         use crate::aep::{Chunk, Fields, parse_chunks};
@@ -1308,6 +1313,8 @@ mod tests {
                 on(4, "Map", ParamKind::Layer, OWN_LAYER),
                 on(5, "Other Map", ParamKind::Layer, OWN_LAYER),
                 on(6, "No Map", ParamKind::Layer, 0),
+                on(7, "Gone Map", ParamKind::Layer, OWN_LAYER),
+                on(8, "Gone Other", ParamKind::Layer, 0),
             ],
             thread_safe: true,
             gpu: false,
@@ -1327,6 +1334,12 @@ mod tests {
             "param:0002".into(),
             AttrSpec::with_value(Value::PrimRef(second)),
         );
+        // Two that had a layer which is gone.
+        let gone = PrimPath::new("/comps/C/layers/M").unwrap();
+        for id in ["param:0007", "param:0008"] {
+            let gone = Value::PrimRef(gone.clone());
+            effect.attrs.insert(id.into(), AttrSpec::with_value(gone));
+        }
         // None, chosen in its menu.
         effect.attrs.insert(
             "param:0005".into(),
@@ -1400,6 +1413,8 @@ mod tests {
                 ("X Along Path-0004".to_owned(), Some(1)),
                 ("X Along Path-0005".to_owned(), Some(0)),
                 ("X Along Path-0006".to_owned(), Some(0)),
+                ("X Along Path-0007".to_owned(), Some(1)),
+                ("X Along Path-0008".to_owned(), Some(0)),
             ]
         );
     }

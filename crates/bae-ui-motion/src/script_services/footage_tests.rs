@@ -33,7 +33,7 @@ fn app(dir: &Path) -> (App, String) {
            function f(name) {{ return new File("{base}/" + name); }}
            function imp(name, sequence) {{ var o = new ImportOptions(f(name)); o.sequence = !!sequence; return app.project.importFile(o); }}
            function item(name) {{ for (var i = 1; i <= app.project.numItems; i++) if (app.project.item(i).name === name) return app.project.item(i); }}
-           function of(i) {{ var s = i.mainSource; return s instanceof SolidSource ? "solid" : s instanceof FileSource ? "file" : s instanceof PlaceholderSource ? "placeholder" : "?"; }}
+           function of(i) {{ var s = i.mainSource; return s instanceof SolidSource ? "solid" : (s instanceof FileSource ? "file" : (s instanceof PlaceholderSource ? "placeholder" : "?")); }}
            "#
     );
     (app, names)

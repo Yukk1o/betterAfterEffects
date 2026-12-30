@@ -163,7 +163,7 @@ def bae(library, program, runner):
     print(json.dumps(call("tools/call", {"name": "script_run", "arguments": {"source": source}})["structuredContent"]["output"], ensure_ascii=False)[:4000])
     p.stdin.close()
     p.wait(60)
-    for comp, times in (("first", (0, 1)), ("drop", (0.5,)), ("moving", (1,))):
+    for comp, times in (("first", (0, 1)), ("drop", (0.5,)), ("moving", (1,)), ("shaped", (0.5,))):
         for t in times:
             out = folder / f"{comp}{t}.png"
             q = subprocess.run([program, "render", project, "--comp", comp, "--time", str(t), "-o", out], capture_output=True, text=True, env=env, encoding="utf-8", errors="replace")

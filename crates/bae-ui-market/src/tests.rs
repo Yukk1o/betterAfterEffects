@@ -62,6 +62,8 @@ struct App {
     author: AuthorId,
     service: Arc<Service>,
     dirs: AppDirs,
+    /// What the panel asked the rest of BAE for.
+    asked: Vec<bae_ui::Invocation>,
 }
 
 impl App {
@@ -77,6 +79,7 @@ impl App {
         );
         self.panel.ui(ui, &mut cx);
         crate::Host.ui(ui.ctx(), &mut cx);
+        self.asked.append(&mut requests.invocations);
     }
 
     fn store(&self) -> Store {
@@ -86,11 +89,17 @@ impl App {
 
 /// The market with two of our own plug-ins: one with code, one without.
 fn open(root: &Path) -> Harness<'static, App> {
-    open_with(root, false)
+    open_with(root, false, false)
 }
 
-/// The same; `shipped`: it is what BAE came with, and nobody has one on the net yet.
-fn open_with(root: &Path, shipped: bool) -> Harness<'static, App> {
+/// Where BAE has the one of the two that is `built_in`.
+const OURS: &str = "app/market/built-in/org.bae.halftone";
+/// Its package, where BAE did not unpack it yet.
+const PACKED: &str = "app/market/packages/org.bae.halftone-1.0.0.baeplugin";
+
+/// The same; `shipped`: it is what BAE came with, and nobody has one on the net yet; `built_in`:
+/// the one without code is there without being installed.
+fn open_with(root: &Path, shipped: bool, built_in: bool) -> Harness<'static, App> {
     let market = root.join("market");
     let author = Store::new(&AppDirs::under_root(root.join("author")));
     for name in ["halftone", "stagger"] {
@@ -111,6 +120,15 @@ fn open_with(root: &Path, shipped: bool) -> Harness<'static, App> {
         fs::remove_dir_all(app.join("market/pictures")).unwrap();
         fs::create_dir_all(market.join("entries")).unwrap();
     }
+    // (Before there is a window: it looks at once.)
+    if built_in {
+        let staged = author.stage(&root.join(PACKED)).unwrap();
+        let ours = root.join(OURS);
+        fs::create_dir_all(ours.parent().unwrap()).unwrap();
+        (author.install(staged, bae_market::Origin::File, None)).unwrap();
+        fs::rename(author.get("org.bae.halftone").unwrap().path, &ours).unwrap();
+        fs::remove_file(root.join(PACKED)).unwrap();
+    }
     let site = serve(market.clone());
     repository(&author, root, &market);
     let source = Source {
@@ -129,6 +147,7 @@ fn open_with(root: &Path, shipped: bool) -> Harness<'static, App> {
         author: AuthorId::new("user:test").unwrap(),
         service,
         dirs,
+        asked: Vec::new(),
     };
     Harness::builder()
         .with_size([1060.0, 720.0])
@@ -166,6 +185,9 @@ fn soft(root: &Path, version: &str, number: u64) {
     for name in ["cover.png", "LICENSE", "soft.baepreset"] {
         fs::write(plugin.join(name), "{}").unwrap();
     }
+    fs::create_dir_all(plugin.join("locales")).unwrap();
+    let zh = "[plugin]\nname = \"柔\"\n[preset.soft]\nname = \"柔\"\n";
+    fs::write(plugin.join("locales/zh-CN.toml"), zh).unwrap();
     let author = Store::new(&AppDirs::under_root(root.join("author")));
     let staged = author.stage(&plugin).unwrap();
     let packed = pack(&staged, &root.join("soft.baeplugin")).unwrap();
@@ -226,6 +248,14 @@ fn one_click_installs_and_what_carries_code_is_asked_about() {
     until(&mut h, "Halftone installed", |h| {
         h.query_by_label("Install Halftone").is_none() && h.state().service.state().jobs.is_empty()
     });
+    until(&mut h, "where it is", |h| {
+        let said = h
+            .state()
+            .asked
+            .iter()
+            .filter_map(|a| a.params["text"].as_str());
+        said.eq(["“Halftone” is installed: Effect > Stylize."])
+    });
     assert!(h.state().store().get("org.bae.halftone").is_ok());
 
     // A script: what it could do is said first, and nothing is there until then.
@@ -274,7 +304,7 @@ fn one_click_installs_and_what_carries_code_is_asked_about() {
 #[test]
 fn without_a_connection_there_is_what_bae_came_with() {
     let root = tempfile::tempdir().unwrap();
-    let mut h = open_with(root.path(), true);
+    let mut h = open_with(root.path(), true, false);
     until(&mut h, "how old it is", |h| {
         h.query_by_label_contains("This is the list of 2026-12-28.")
             .is_some()
@@ -319,6 +349,64 @@ fn without_a_connection_there_is_what_bae_came_with() {
         h.query_by_label("Install Soft").is_some()
     });
     assert!(h.query_by_label_contains("This is the list of").is_none());
+}
+
+/// Our own effects are there without a click: each card says where, and goes there.
+#[test]
+fn what_comes_with_bae_says_where_it_is() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = open_with(root.path(), true, true);
+    until(&mut h, "the catalog", |h| {
+        h.query_by_label("Halftone").is_some()
+    });
+    assert!(h.query_by_label("Install Halftone").is_none());
+    let will = "Will be in Animation > Script Tools";
+    assert!(h.query_by_label(will).is_some(), "of what is not installed");
+    let service = h.state().service.clone();
+    let cover = {
+        let catalog = service.state().catalog.clone().unwrap();
+        catalog.get("org.bae.halftone").unwrap().cover.clone()
+    };
+    until(&mut h, "its picture", |_| {
+        let picture = service.picture(cover.as_ref().unwrap());
+        assert!(!matches!(picture, crate::service::Picture::Failed));
+        matches!(picture, crate::service::Picture::Ready(..))
+    });
+    // (Where BAE was unpacked over an older one, the package that one came with is still there.)
+    let packed = root.path().join("halftone.baeplugin");
+    fs::copy(packed, root.path().join(PACKED)).unwrap();
+    service.check_now();
+    until(&mut h, "another look", |h| {
+        !h.state().service.state().looking
+    });
+    assert_eq!(h.query_all_by_label("Halftone").count(), 1);
+    assert!(h.query_by_label("Install Halftone").is_none());
+    click(&mut h, "Effect > Stylize");
+    let asked = h.state_mut().asked.pop().unwrap();
+    assert_eq!(asked.id, "window.panel");
+    assert_eq!(asked.params["search"], "Halftone");
+    // (No layer is selected: that is all that is said.)
+    click(&mut h, "Add to Layer Halftone");
+    let asked = h.state_mut().asked.pop().unwrap();
+    assert_eq!(asked.params["text"], "Select a layer first.");
+    assert!(h.query_by_label("Report a Problem").is_none());
+
+    // It is switched off and on, and never removed.
+    click(&mut h, "Halftone");
+    until(&mut h, "its page", |h| {
+        h.query_by_label("Report a Problem").is_some()
+    });
+    assert!(h.query_by_label("Remove... Halftone").is_none());
+    click(&mut h, "Disable Halftone");
+    until(&mut h, "switched off", |h| {
+        h.query_by_label("Effect > Stylize").is_none()
+    });
+    assert!(root.path().join(OURS).is_dir());
+    click(&mut h, "Back");
+    click(&mut h, "Enable Halftone");
+    until(&mut h, "on again", |h| {
+        h.query_by_label("Effect > Stylize").is_some()
+    });
 }
 
 #[test]
@@ -399,6 +487,18 @@ fn a_repository_that_is_not_in_the_market_is_installed_from() {
         h.query_by_label_contains("hang the graphics card")
             .is_some()
     );
+    // One that is not there: what went wrong is said of that address, and of no other.
+    h.state_mut().panel.search = "someone/tidy@9.9.9".into();
+    h.step();
+    click(&mut h, "Install someone/tidy@9.9.9");
+    let gone = "GitHub has no someone/tidy@9.9.9";
+    until(&mut h, "what went wrong", |h| {
+        h.query_by_label_contains(gone).is_some()
+    });
+    assert!(h.query_by_label_contains(whose).is_some());
+    h.state_mut().panel.search = "https://github.com/someone/tidy".into();
+    h.step();
+    assert!(h.query_by_label_contains(gone).is_none());
     click(&mut h, "Install someone/tidy");
     until(&mut h, "the question", |h| {
         h.query_by_label("Allow and Install").is_some()

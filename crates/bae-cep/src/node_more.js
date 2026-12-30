@@ -933,7 +933,7 @@
     getName(o = {}) { return (o.host || "localhost") + ":" + (o.port || "") + ":" + (o.localAddress || ""); }
   }
   // The system's own program for it, which knows the system's certificates.
-  const curl = () => windows ? (process.env.SystemRoot || "C:\\Windows") + "\\System32\\curl.exe" : "/usr/bin/curl";
+  const curl = () => BAE.curl || (windows ? "C:\\Windows\\System32\\curl.exe" : "/usr/bin/curl");
   let noCurl = false;
   const quoted = text => '"' + String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r/g, "\\r").replace(/\n/g, "\\n") + '"';
   const FAILURES = {
@@ -998,8 +998,8 @@
       if (this.method === "HEAD") lines.push("head");
       else lines.push("request = " + quoted(this.method));
       if (this._options.rejectUnauthorized === false) lines.push("insecure");
-      // (Windows asks whether a certificate was taken back, and fails where it gets no answer. Node does not ask.)
-      if (windows) lines.push("ssl-no-revoke");
+      // (Windows asks whether a certificate was taken back, and would fail where it gets no answer.)
+      if (BAE.curlWithoutAnswer) lines.push(BAE.curlWithoutAnswer);
       if (this._options.ca) lines.push("cacert = " + quoted(this._keep([].concat(this._options.ca).map(String).join("\n"))));
       const usual = { "user-agent": "User-Agent:", accept: "Accept:", expect: "Expect:", "content-type": "Content-Type:" };
       for (const name in usual) if (!this.hasHeader(name)) lines.push("header = " + quoted(usual[name]));

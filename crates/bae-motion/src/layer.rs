@@ -183,7 +183,7 @@ pub struct CreateLayerParams {
     /// Solid pixel aspect ratio (default the comp's).
     #[serde(default)]
     pub pixel_aspect: Option<f64>,
-    /// Text layers: the text (default "Text").
+    /// Text layers: the text (default "Text"; an empty one makes an empty layer).
     #[serde(default)]
     pub text: Option<String>,
     /// Text layers: font size in pixels (default 72).
@@ -313,13 +313,9 @@ impl Command for CreateLayer {
         let name = match p.name.filter(|n| !n.trim().is_empty()) {
             Some(n) => n,
             None => match (kind, &p.source, &p.text) {
-                (LayerKind::Text, _, Some(t)) if !t.trim().is_empty() => t
-                    .lines()
-                    .next()
-                    .unwrap_or(crate::names::localized("Text"))
-                    .chars()
-                    .take(64)
-                    .collect(),
+                (LayerKind::Text, _, Some(t)) => {
+                    crate::text::layer_name(tx.stage(), &p.comp, None, t)
+                }
                 (_, Some(src), _) => query::display_name_of(tx.stage(), src),
                 _ => crate::names::next_numbered(
                     tx,
@@ -497,7 +493,7 @@ impl Command for CreateLayer {
                 set(tx, &path, "source", Value::PrimRef(asset))?;
             }
             LayerKind::Text => {
-                let text = p.text.clone().filter(|t| !t.is_empty()).unwrap_or(name);
+                let text = p.text.clone().unwrap_or(name);
                 let mut doc = crate::text::new_document(text, p.font_size.unwrap_or(72.0));
                 if let Some(c) = p.color {
                     doc.style.fill_color = c;
@@ -944,7 +940,7 @@ pub(crate) fn place(
 
 /// Moves a layer in its comp. The out point moves too, past the comp's end if
 /// need be (AE); a layer that ended with the comp gets an out point of its own.
-fn move_in_time(
+pub(crate) fn move_in_time(
     tx: &mut Transaction<'_>,
     layer: &PrimPath,
     delta: Time,
@@ -991,7 +987,7 @@ pub(crate) fn duplicate_layer_at(
 
 /// Layers copied together: a copy whose parent or track matte was copied, too,
 /// gets that one's copy (AE; layers that effects name stay the originals).
-fn link_copies(
+pub(crate) fn link_copies(
     tx: &mut Transaction<'_>,
     originals: &[PrimPath],
     copies: &[PrimPath],

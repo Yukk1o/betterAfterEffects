@@ -2,6 +2,12 @@
 //! clicked through the page: the system's WebView lies above everything BAE draws, so these
 //! parts are cut out of it. While a modal dialog is open the page shows, and takes nothing.
 
+/// To be called before the first page is made ([`apply`] works from then on).
+pub fn before_the_first() {
+    #[cfg(target_os = "macos")]
+    platform::teach();
+}
+
 /// Cuts `holes` out of the page and lets it take clicks and keys unless it is `inert`.
 /// `size` and `holes` (`[x, y, width, height]` from the page's corner at the top left) are
 /// in pixels on Windows, in points on macOS.
@@ -66,8 +72,8 @@ mod platform {
     use std::sync::Once;
 
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
-    use objc2::{class, ffi, msg_send, sel};
+    use objc2::runtime::{AnyObject, Imp, Sel};
+    use objc2::{ClassType as _, class, ffi, msg_send, sel};
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use wry::WebViewExtMacOS as _;
 
@@ -127,16 +133,15 @@ mod platform {
         }
     }
 
-    /// wry's class of WebViews has neither method of its own: it gets the two above.
-    fn teach(view: &AnyObject) {
+    /// wry's class of WebViews has neither method of its own: it gets the two above, before there is
+    /// a page. (AppKit sees once, when a class is first used, whether it has a `hitTest:`: with one
+    /// that came later the pages took every click on macOS 27.)
+    pub fn teach() {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| {
             let general = class!(WKWebView);
-            // (The view's class may be one that the system made to observe it.)
-            let mut own: &AnyClass = view.class();
-            while let Some(up) = own.superclass().filter(|up| *up != general) {
-                own = up;
-            }
+            // (This makes the class known to the runtime, and does not use it.)
+            let own = wry::WryWebView::class();
             // SAFETY: the functions take and give what the methods they stand in for do.
             unsafe {
                 let methods: [(Sel, Imp); 2] = [
@@ -177,7 +182,6 @@ mod platform {
 
     pub fn apply(webview: &wry::WebView, size: [f64; 2], holes: &[[f64; 4]], inert: bool) {
         let view = view(webview);
-        teach(&view);
         let key = Retained::as_ptr(&view).addr();
         let now = Not {
             holes: holes.iter().copied().map(rect).collect(),

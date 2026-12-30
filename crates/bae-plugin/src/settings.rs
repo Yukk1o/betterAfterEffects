@@ -27,6 +27,12 @@ impl PluginSettings {
         SettingsFile::new(config.join("plugins.json"))
     }
 
+    /// Whether BAE switched the plug-in `id` off: an effect of it is too slow for the graphics
+    /// card, and nobody wanted it back.
+    pub fn too_slow(&self, id: &str) -> bool {
+        self.disabled.contains(id) && crate::trial::failed(&self.tried, id)
+    }
+
     /// Whether the plug-in `id` is loaded from now on. One that was too slow is tried again when
     /// it is wanted again. `false`: it was so.
     pub fn enable(file: &SettingsFile<Self>, id: &str, enabled: bool) -> std::io::Result<bool> {

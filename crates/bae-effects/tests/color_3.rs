@@ -187,6 +187,35 @@ fn lumetri_sampled_white_uses_editable_sliders_and_preserves_alpha() {
     );
 }
 
+/// The correction's wheel in the HSL key as After Effects 26.2.1 draws it: at two keyframes,
+/// and at 0.52 between them.
+#[test]
+fn lumetris_correction_is_aes_also_between_keyframes() {
+    use bae_model::effect::lumetri::{between, wheel_color};
+    let Some(gpu) = context() else { return };
+    let rect = IRect::from_size(2, 2);
+    let color = [0.8, 0.3, 0.2, 1.];
+    let input = Pixels::new(rect, |_, _| color);
+    let key = [(1006, 36.), (1007, 30.), (1008, 30.), (1009, 5.)];
+    let mut picked = key.map(|(id, v)| (id, Value::Float(v))).to_vec();
+    picked.push((70, Value::Color(color.map(f64::from))));
+    let at = |hue: f64| Value::Color(wheel_color(hue, 0.8));
+    let (first, last) = (at(200.), at(80.));
+    let half = between(1016).unwrap()(&first, &last, 0.52).unwrap();
+    for (wheel, [r, g, b]) in [
+        (first, [0.726, 0.336, 0.358]),
+        (half, [0.702, 0.387, 0.113]),
+        (last, [0.774, 0.345, 0.066]),
+    ] {
+        let mut params = picked.clone();
+        params.push((1016, wheel));
+        let lumetri = builtin("ADBE Lumetri");
+        let got = run(&gpu, F32, lumetri, params, &input, rect, 1.);
+        let want = input.map(|_| [r, g, b, 1.]);
+        assert_close(&got, &want, rect, 0.002, "the correction's wheel");
+    }
+}
+
 #[test]
 fn sampled_lumetri_ranges_preserve_knots_and_grade_the_picked_hue() {
     use bae_effects::LumetriCurve;

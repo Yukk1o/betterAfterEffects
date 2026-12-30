@@ -2,28 +2,52 @@
 
 use std::path::{Path, PathBuf};
 
-use bae_aex_host::testing::{pascal_bytes, pipl_props, pipl_props_windows, rsrc};
+use bae_aex_host::testing::{
+    effect_pipl, effect_pipl_windows, pascal_bytes, pipl_props, pipl_props_windows, rsrc,
+};
 
 pub const RUNNER: &str = env!("CARGO_BIN_EXE_bae-aex-runner");
 
-/// Puts the test plug-in `example` into `folder`; a general one says so in its PiPL.
-pub fn install(folder: &Path, example: &str, general: bool) -> PathBuf {
+/// Puts the code of the test plug-in `example` into `folder`, as a plug-in called `name`.
+fn copy(folder: &Path, example: &str, name: &str) -> PathBuf {
     let library = Path::new(RUNNER)
         .with_file_name("examples")
         .join(libloading::library_filename(example));
-    let plugin = folder.join(example).with_extension(match cfg!(windows) {
+    let plugin = folder.join(name).with_extension(match cfg!(windows) {
         true => "aex",
         false => "plugin",
     });
     let code = match cfg!(windows) {
         true => plugin.clone(),
-        false => plugin.join("Contents/MacOS").join(example),
+        false => plugin.join("Contents/MacOS").join(name),
     };
     std::fs::create_dir_all(code.parent().unwrap()).unwrap();
     std::fs::copy(&library, &code).unwrap_or_else(|e| {
         let build = "`cargo test -p bae-aex-runner` builds it, `--test` does not";
         panic!("{}: {e} ({build})", library.display())
     });
+    plugin
+}
+
+/// Puts the test plug-in `example`, an effect, into `folder` as `name`, which says in a PiPL that
+/// it is the effect `match_name`: as most do, so BAE knows that before it is started.
+#[allow(dead_code)]
+pub fn install_as(folder: &Path, example: &str, name: &str, match_name: &str) {
+    let plugin = copy(folder, example, name);
+    if cfg!(windows) {
+        say(&plugin, &effect_pipl_windows(match_name, name, 1));
+    } else {
+        let resources = plugin.join("Contents/Resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        let pipl = effect_pipl(match_name, name, 1);
+        std::fs::write(resources.join("it.rsrc"), rsrc(&pipl)).unwrap();
+    }
+}
+
+/// Puts the test plug-in `example` into `folder`; a general one says so in its PiPL.
+#[allow(dead_code)]
+pub fn install(folder: &Path, example: &str, general: bool) -> PathBuf {
+    let plugin = copy(folder, example, example);
     if general {
         let entry = pascal_bytes("GeneralMain");
         let props = [

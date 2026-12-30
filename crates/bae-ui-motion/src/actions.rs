@@ -47,7 +47,8 @@ pub mod ids {
     /// (params `{"path": "<prim>", "attr": "<attr>"}`, `attr` optional) the
     /// property revealed (Window ▸ Activity Log).
     pub const GO_TO: &str = "motion.go_to";
-    /// Params `{"attr": "<attr>"}`.
+    /// Params `{"attr": "<attr>"}`, what [`REVEAL`] calls `what`. (AE's "Add and
+    /// Reveal a New … Keyframe", `"only": true`, does the same.)
     pub const TOGGLE_KEY: &str = "motion.toggle_key";
     /// Composition > New Composition (Cmd/Ctrl+N): opens Composition Settings.
     pub const NEW_COMP: &str = "motion.new_comp";
@@ -1853,10 +1854,7 @@ pub(crate) fn set_keyframe_targets(
         })
         .cloned()
         .collect();
-    let has_key = |(p, a): &(PrimPath, String)| {
-        query::attr_spec(stage, p, a)
-            .is_some_and(|s| s.keyframes.contains_key(&query::to_key_time(stage, p, now)))
-    };
+    let has_key = |(p, a): &(PrimPath, String)| common::key_here(stage, p, a, now).is_some();
     if !props.is_empty() && props.iter().all(has_key) {
         return (true, props);
     }
@@ -1948,7 +1946,8 @@ pub(crate) fn jump_to_key_with(
     let now = s.time(&info.path);
     let mut times: Vec<Time> = Vec::new();
     for l in &layers {
-        times.extend(layer_key_times(stage, l));
+        let keys = layer_key_times(stage, l).into_iter();
+        times.extend(keys.map(|t| info.nearest_frame(t)));
         let timing = query::layer_timing(stage, l);
         times.push(timing.in_point);
         times.push(timing.out_point - info.frame_duration());
@@ -2242,7 +2241,7 @@ fn add_footage_to_comp(cx: &mut PanelContext<'_>, session: &SharedSession) {
         .cloned()
         .collect();
     for item in items.into_iter().rev() {
-        ItemDrag(vec![item]).add_as_layer(cx, session, DropPlacement::Viewer(None));
+        ItemDrag(vec![item]).add_as_layer(cx, session, DropPlacement::Selected);
     }
 }
 
@@ -2891,7 +2890,7 @@ fn save_current_preview(cx: &mut PanelContext<'_>, session: &SharedSession, shif
             s.preview_options()
         };
         (
-            options.range.bounds(&info, s.time(&info.path)),
+            options.range_of(&info, s.time(&info.path)),
             options.resolution,
         )
     };
@@ -2965,16 +2964,6 @@ fn go_to(inv: &Invocation, cx: &mut PanelContext<'_>, session: &SharedSession) {
         }
     }
     cx.open_panel("timeline");
-}
-
-/// The properties of `layer` that have an expression.
-fn with_expression(stage: &bae_model::Stage, layer: &PrimPath) -> Vec<(PrimPath, String)> {
-    crate::props::all_props(stage, layer)
-        .into_iter()
-        .filter(|(path, attr)| {
-            query::attr_spec(stage, path, attr).is_some_and(|s| s.expression.is_some())
-        })
-        .collect()
 }
 
 /// Handle a motion action. Returns `false` for ids it does not know.
@@ -3716,8 +3705,11 @@ pub(crate) fn act(inv: &Invocation, cx: &mut PanelContext<'_>, session: &SharedS
                 })
                 .collect();
             if !items.is_empty() {
-                if !remove && let Some((p, a)) = props.iter().find(|(p, a)| !has(p, a)) {
-                    session.lock().edit_expression(p, a);
+                // (Several at once: AE opens none of them.)
+                if let [(p, a)] = &props[..]
+                    && !remove
+                {
+                    crate::reveal::edit_expression(stage, &mut session.lock(), p, a);
                 }
                 cx.invoke_with("attr.set_expressions", json!({"items": items}));
             } else {
@@ -3775,11 +3767,16 @@ pub(crate) fn act(inv: &Invocation, cx: &mut PanelContext<'_>, session: &SharedS
             return true;
         }
         ids::APPLY_PRESET => {
-            crate::presets::apply(cx, session);
+            // (The market says which one.)
+            match inv.params.get("path").and_then(|path| path.as_str()) {
+                Some(path) => crate::presets::apply_file(cx, session, std::path::Path::new(path)),
+                None => crate::presets::apply(cx, session),
+            }
             return true;
         }
         ids::TIME_STRETCH => {
-            crate::dialogs::time_stretch(cx, session);
+            let layers = session.lock().selected_layers.clone();
+            crate::dialogs::time_stretch(cx, session, &layers);
             return true;
         }
         ids::AUTO_ORIENT => {
@@ -3987,7 +3984,10 @@ pub(crate) fn act(inv: &Invocation, cx: &mut PanelContext<'_>, session: &SharedS
             if remove {
                 let keys: Vec<KeyRef> = targets
                     .iter()
-                    .map(|(p, a)| KeyRef::new(p.clone(), a, query::to_key_time(stage, p, now)))
+                    .filter_map(|(p, a)| {
+                        let time = common::key_here(stage, p, a, now)?;
+                        Some(KeyRef::new(p.clone(), a, time))
+                    })
                     .collect();
                 cx.invoke_with("key.delete", json!({ "keys": keys }));
             } else {
@@ -4062,6 +4062,8 @@ pub(crate) fn act(inv: &Invocation, cx: &mut PanelContext<'_>, session: &SharedS
         }
         ids::DUPLICATE if !effects_group && !content.is_empty() => {
             cx.invoke_with("content.duplicate", json!({ "prims": content }));
+            let parents = content.iter().filter_map(PrimPath::parent).collect();
+            crate::masks::select_added(stage, &mut s, parents);
         }
         ids::DELETE if keys.is_empty() && !content.is_empty() => {
             cx.invoke_with("content.delete", json!({ "prims": content }));
@@ -4087,6 +4089,8 @@ pub(crate) fn act(inv: &Invocation, cx: &mut PanelContext<'_>, session: &SharedS
             if targets.is_empty() {
                 why::say(cx, id, why::not_taken(stage, &s, id));
             }
+            let parents = targets.iter().map(|(parent, _)| parent.clone()).collect();
+            crate::masks::select_added(stage, &mut s, parents);
             for (parent, at) in targets {
                 cx.invoke_with(
                     "content.paste",
@@ -4749,241 +4753,19 @@ pub(crate) fn act(inv: &Invocation, cx: &mut PanelContext<'_>, session: &SharedS
             } else {
                 layers.clone()
             };
-            for l in &targets {
-                s.hidden_rows.remove(l);
-            }
-            // Double presses (AE): UU the modified properties, LL the waveform,
-            // MM every mask property, EE the expressions.
-            let double = |slot: &mut Option<Instant>| {
-                if slot
-                    .take()
-                    .is_some_and(|at| at.elapsed() < Duration::from_millis(450))
-                {
-                    true
-                } else {
-                    *slot = Some(Instant::now());
-                    false
-                }
-            };
-            let what = match (what, add) {
-                ("audio:levels", false) if double(&mut s.last_l) => "audio:waveform",
-                ("mask_path", false) if double(&mut s.last_m) => "masks",
-                ("effects", false) if double(&mut s.last_e) => "expressions",
-                // FF: the effects whose plug-in is missing (AE).
-                ("mask_feather", false) if double(&mut s.last_f) => "missing_effects",
-                ("transform:scale", false)
-                    if !s.selected_props.is_empty() && double(&mut s.last_s) =>
-                {
-                    "selected"
-                }
-                _ => what,
-            };
-            // SS: only the selected properties stay shown.
-            if what == "selected" {
-                for l in targets {
-                    let inside = format!("{l}/");
-                    let list: Vec<(PrimPath, String)> = s
-                        .selected_props
-                        .iter()
-                        .filter(|(p, _)| *p == l || p.as_str().starts_with(&inside))
-                        .cloned()
-                        .collect();
-                    if list.is_empty() {
-                        s.reveal.remove(&l);
-                    } else {
-                        s.reveal.insert(l, Reveal::Props(list));
-                    }
-                }
-                return true;
-            }
-            // Shift+U: the properties with keyframes added to those shown.
-            if what == "animated" && add {
-                for l in targets {
-                    let mut list: Vec<(PrimPath, String)> = Vec::new();
-                    let current = s.reveal.get(&l).cloned();
-                    let shown = current
-                        .iter()
-                        .flat_map(|r| crate::props::revealed(stage, &l, r))
-                        .chain(crate::props::revealed(stage, &l, &Reveal::Keyframed));
-                    for n in shown {
-                        if let crate::props::Node::Prop { path, attr, .. } = n
-                            && !list.iter().any(|(p, a)| *p == path && *a == attr)
-                        {
-                            list.push((path, attr));
-                        }
-                    }
-                    if !list.is_empty() {
-                        s.reveal.insert(l, Reveal::Props(list));
-                    }
-                }
-                return true;
-            }
-            // EE: the properties with expressions, their text open.
-            if what == "expressions" {
-                for l in targets {
-                    let list = with_expression(stage, &l);
-                    if list.is_empty() {
-                        s.reveal.remove(&l);
-                        s.close_layers.push(l);
-                    } else {
-                        s.open_expressions.extend(list.iter().cloned());
-                        s.reveal.insert(l, Reveal::Props(list));
-                    }
-                }
-                return true;
-            }
-            let reveal = match what {
-                // U; again at once (UU), the modified properties.
-                "animated" if double(&mut s.last_u) => Some(Reveal::Modified),
-                "animated" => Some(Reveal::Keyframed),
-                // Animation ▸ Reveal All Modified Properties.
-                "modified" => Some(Reveal::Modified),
-                // Animation ▸ Reveal Properties with Animation: keyframes or
-                // expressions.
-                "animation" => Some(Reveal::Animated),
-                _ => None,
-            };
-            for l in targets {
-                let current = s.reveal.get(&l).cloned();
-                let next = match (&reveal, current) {
-                    // Asked for again: closed. After UU any of the three
-                    // closes the layer (AE).
-                    (Some(r), Some(c)) if c == *r || c == Reveal::Modified => None,
-                    (Some(r), _) => Some(r.clone()),
-                    (None, Some(Reveal::Attrs(mut v))) if add => {
-                        if let Some(i) = v.iter().position(|a| a == what) {
-                            v.remove(i);
-                        } else {
-                            v.push(what.to_owned());
-                        }
-                        (!v.is_empty()).then_some(Reveal::Attrs(v))
-                    }
-                    // Shift+P … after U, UU or SS: the attribute joins (or,
-                    // when already shown, leaves) the properties shown.
-                    (
-                        None,
-                        Some(
-                            current @ (Reveal::Keyframed
-                            | Reveal::Animated
-                            | Reveal::Modified
-                            | Reveal::Props(_)),
-                        ),
-                    ) if add => {
-                        let props = |r: &Reveal| -> Vec<(PrimPath, String)> {
-                            crate::props::revealed(stage, &l, r)
-                                .into_iter()
-                                .filter_map(|n| match n {
-                                    crate::props::Node::Prop { path, attr, .. } => {
-                                        Some((path, attr))
-                                    }
-                                    crate::props::Node::Group { .. } => None,
-                                })
-                                .collect()
-                        };
-                        let mut list = props(&current);
-                        let new = props(&Reveal::Attrs(vec![what.to_owned()]));
-                        if !new.is_empty() && new.iter().all(|p| list.contains(p)) {
-                            list.retain(|p| !new.contains(p));
-                        } else {
-                            for p in new {
-                                if !list.contains(&p) {
-                                    list.push(p);
-                                }
-                            }
-                        }
-                        (!list.is_empty()).then_some(Reveal::Props(list))
-                    }
-                    (None, Some(Reveal::Attrs(v))) if v == [what.to_owned()] => None,
-                    (None, _) => Some(Reveal::Attrs(vec![what.to_owned()])),
-                };
-                match next {
-                    Some(r) => {
-                        // U lists the keyframes: the text of an expression, which
-                        // may take the whole Timeline, is closed. The others
-                        // open it (AE).
-                        match r {
-                            Reveal::Keyframed => {
-                                for property in with_expression(stage, &l) {
-                                    s.open_expressions.remove(&property);
-                                }
-                            }
-                            Reveal::Animated | Reveal::Modified => {
-                                s.open_expressions.extend(with_expression(stage, &l));
-                            }
-                            _ => {}
-                        }
-                        s.reveal.insert(l, r);
-                    }
-                    None => {
-                        s.reveal.remove(&l);
-                        s.close_layers.push(l);
-                    }
-                }
-            }
+            crate::reveal::press(stage, &mut s, &targets, what, add);
         }
         ids::TOGGLE_KEY => {
-            let Some(reveal_as) = inv.params.get("attr").and_then(|v| v.as_str()) else {
+            let Some(attr) = inv.params.get("attr").and_then(|v| v.as_str()) else {
                 return true;
             };
-            // Mask Path / Mask Feather (Alt+Shift+M / F): every mask of the layer.
-            let mask_attr = match reveal_as {
-                "mask_path" => Some("path"),
-                "mask_feather" => Some("feather"),
-                _ => None,
+            let targets = if layers.is_empty() {
+                query::comp_layers(stage, &info.path)
+            } else {
+                layers.clone()
             };
-            let targets: Vec<(PrimPath, PrimPath)> = layers
-                .iter()
-                .flat_map(|l| match mask_attr {
-                    Some(_) => crate::props::masks_of(stage, l)
-                        .into_iter()
-                        .map(|m| (l.clone(), m))
-                        .collect::<Vec<_>>(),
-                    None => vec![(l.clone(), l.clone())],
-                })
-                .collect();
-            let attr = mask_attr.unwrap_or(reveal_as);
-            // AE's "Add and Reveal a New … Keyframe" (`only`): a key is added,
-            // never removed, and only that property is shown.
-            let only = inv.params.get("only").and_then(|v| v.as_bool()) == Some(true);
-            // The current time in each one's own, and whether it has a keyframe there.
-            let here = targets.iter().map(|(_, path)| {
-                let time = query::to_key_time(stage, path, now);
-                let spec = query::attr_spec(stage, path, attr);
-                (time, spec.is_some_and(|a| a.keyframes.contains_key(&time)))
-            });
-            let here: Vec<(Time, bool)> = here.collect();
-            // AE 26.2.1: the layer selected first decides for all of them. With a
-            // keyframe here on it, the ones here go; without, each gets one that
-            // has none. One step, whatever they had.
-            let remove = !only && here.first().is_some_and(|(_, key)| *key);
-            let (mut keys, mut edits) = (Vec::new(), Vec::new());
-            for ((_, path), (time, key)) in targets.iter().zip(here) {
-                if key {
-                    if remove {
-                        keys.push(KeyRef::new(path.clone(), attr, time));
-                    }
-                } else if !remove && let Some(v) = query::sample_attr(stage, path, attr, time) {
-                    edits.push(json!({"path": path, "attr": attr, "time": time, "value": v}));
-                }
-            }
-            cx.one_step_named("Toggle Keyframes", |cx| {
-                if !keys.is_empty() {
-                    cx.invoke_with("key.delete", json!({ "keys": keys }));
-                }
-                if !edits.is_empty() {
-                    let params = json!({ "edits": edits, "auto_key": true });
-                    cx.invoke_with("attr.set_many", params);
-                }
-            });
-            for (l, _) in &targets {
-                let mut r = match s.reveal.get(l) {
-                    Some(Reveal::Attrs(v)) if !only => v.clone(),
-                    _ => Vec::new(),
-                };
-                if !r.iter().any(|a| a == reveal_as) {
-                    r.push(reveal_as.to_owned());
-                }
-                s.reveal.insert(l.clone(), Reveal::Attrs(r));
+            if !crate::reveal::toggle_keys(cx, &mut s, &targets, attr, now) {
+                why::say(cx, id, why::NOT_KEYED);
             }
         }
         // AE: with effects, masks or shape items selected, Arrange moves
@@ -5400,10 +5182,9 @@ pub(crate) fn act(inv: &Invocation, cx: &mut PanelContext<'_>, session: &SharedS
             let enabled = id == ids::ENABLE_EXPRESSIONS;
             let mut items = Vec::new();
             for l in layers.iter().filter(|l| !query::is_locked(stage, l)) {
-                for n in crate::props::revealed(stage, l, &Reveal::Animated) {
-                    if let crate::props::Node::Prop { path, attr, .. } = n
-                        && let Some(e) =
-                            query::attr_spec(stage, &path, &attr).and_then(|s| s.expression.clone())
+                for (path, attr) in crate::reveal::with_expression(stage, l) {
+                    if let Some(e) =
+                        query::attr_spec(stage, &path, &attr).and_then(|s| s.expression.clone())
                         && e.enabled != enabled
                     {
                         items.push(json!({"path": path, "attr": attr, "source": e.source, "enabled": enabled}));

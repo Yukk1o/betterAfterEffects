@@ -17,6 +17,7 @@ mod artwork_ahead;
 mod effects_in_use;
 mod followed_frames;
 mod footage_loops;
+mod footage_points;
 mod frame_rates;
 mod layer_cache;
 mod layer_panel;
@@ -31,6 +32,7 @@ mod playback_survey;
 mod playback_views;
 mod playback_worker;
 mod project_columns;
+mod project_drops;
 mod project_rows;
 mod says_why;
 mod track_survey;
@@ -687,7 +689,9 @@ fn shortcuts_turn_selection_into_commands() {
         "attr.set_animated",
         json!({"path": shape, "attr": "transform:scale", "animated": true, "time": 0}),
     );
+    // (Long after the key before; twice at once is another command.)
     let reveal = |h: &mut Harness, tl: &mut TimelinePanel, what: &str, add: bool| {
+        h.session().lock().last_reveal = None;
         h.action(
             tl,
             Invocation::with_params(
@@ -698,7 +702,7 @@ fn shortcuts_turn_selection_into_commands() {
     };
     let shown = |session: &SharedSession| -> Vec<String> {
         match session.lock().reveal.get(&shape) {
-            Some(crate::session::Reveal::Props(list)) => {
+            Some(crate::session::Reveal::Props(list) | crate::session::Reveal::Grouped(list)) => {
                 list.iter().map(|(_, a)| a.clone()).collect()
             }
             other => panic!("{other:?}"),
@@ -721,8 +725,11 @@ fn shortcuts_turn_selection_into_commands() {
     assert_eq!(shown(&session), animated);
     // SS: only the selected properties.
     session.lock().selected_props = vec![(shape.clone(), "transform:rotation".to_owned())];
-    reveal(&mut h, &mut tl, "transform:scale", false);
-    reveal(&mut h, &mut tl, "transform:scale", false);
+    for _ in 0..2 {
+        let scale = json!({"what": "transform:scale", "add": false});
+        let inv = Invocation::with_params(crate::actions::ids::REVEAL, scale);
+        h.action(&mut tl, inv);
+    }
     assert_eq!(shown(&session), ["transform:rotation"]);
 }
 
@@ -3190,6 +3197,40 @@ fn precompose_dialog_options() {
     assert_eq!(query::comp_layers(&h.stage, &active).len(), 2);
 }
 
+/// Open New Composition is checked again in the next run (AE 26.2.1), also when Pre-compose is
+/// the first dialog of it.
+#[test]
+fn precompose_opens_the_new_comp_in_the_next_run_too() {
+    use crate::dialogs::Dialog;
+    let folder = std::env::temp_dir().join(format!("bae-precompose-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let dirs = bae_platform::AppDirs::under_root(&folder);
+    let file = dirs.config_file(crate::dialogs::memory::FILE_NAME);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for (was, set) in [(false, true), (true, true), (true, false), (false, false)] {
+        // A run.
+        let mut h = Harness::new();
+        h.resources.insert(dirs.clone());
+        let (_, solid, _) = h.comp_with_layers();
+        let mut viewer = CompositionViewer::new(None);
+        h.frame("composition", &mut viewer, Vec::new());
+        h.session().lock().selected_layers = vec![solid];
+        let pre = Invocation::new(crate::actions::ids::PRE_COMPOSE);
+        h.action(&mut viewer, pre);
+        {
+            let d = h.dialogs();
+            let mut d = d.lock();
+            let Some(Dialog::Precompose(p)) = d.open.as_mut() else {
+                panic!("Pre-compose is not open");
+            };
+            assert_eq!(p.open_new, was);
+            p.open_new = set;
+        }
+        assert_eq!(h.answer_dialog(egui::Key::Enter).invocations.len(), 1);
+    }
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// A valid 1×1 RGBA PNG.
 pub(super) const PNG_1X1: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
@@ -3896,6 +3937,86 @@ fn double_clicking_the_empty_project_panel_opens_import_file() {
     let second = click(&h, &mut project);
     let ids: Vec<_> = second.invocations.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, [crate::actions::ids::IMPORT_FILE]);
+}
+
+/// Items dropped on a comp in the Project panel become its layers, on top of what it has and all
+/// selected, the first one selected first; it comes to the front, also one that was not open
+/// (AE 26.2.1). It takes neither itself, nor a comp it is in, nor a folder.
+#[test]
+fn items_dropped_on_a_comp_become_its_layers() {
+    use crate::project::ItemDrag;
+    let mut h = Harness::new();
+    let mut made = |id: &str, params: serde_json::Value| {
+        let out = h.run(id, params);
+        let path = out["path"].as_str().or_else(|| out["item"].as_str());
+        PrimPath::new(path.expect("a path")).unwrap()
+    };
+    let size = |name: &str| json!({"name": name, "width": 64, "height": 36, "fps": 25});
+    let film = made("comp.create", size("Film"));
+    let shot = made("comp.create", size("Shot"));
+    let folder = made("folder.create", json!({"name": "Folder"}));
+    let plate = json!({"kind": "solid", "name": "Plate", "width": 8, "height": 8});
+    let plate = made("item.new", plate);
+    let open = json!({"comp": shot, "kind": "null", "name": "Below"});
+    made("layer.create", open);
+    h.session().lock().open_comp(&shot);
+    let mut project = ProjectPanel::default();
+    crate::drag_feedback::install(&h.ctx);
+    h.frame("project", &mut project, Vec::new());
+    let drop = |h: &mut Harness, project: &mut ProjectPanel, items: &[&PrimPath], on: &PrimPath| {
+        let row = project.comp_rows.iter().find(|(_, comp)| comp == on);
+        let at = row.expect("drawn").0.center();
+        let items = items.iter().map(|&item| item.clone()).collect();
+        egui::DragAndDrop::set_payload(&h.ctx, ItemDrag(items));
+        let mut events = Vec::new();
+        pointer(&mut events, at, None);
+        h.frame("project", project, events);
+        let taken = crate::drag_feedback::accepted(&h.ctx);
+        let mut events = Vec::new();
+        pointer(&mut events, at, Some(false));
+        let r = h.frame("project", project, events);
+        assert_eq!(taken, !r.invocations.is_empty());
+        h.apply(r);
+        h.frame("project", project, Vec::new());
+        taken
+    };
+    let layers = |h: &Harness, comp: &PrimPath| -> Vec<String> {
+        let layers = query::comp_layers(&h.stage, comp);
+        let name = |l: &PrimPath| query::display_name_of(&h.stage, l);
+        layers.iter().map(name).collect()
+    };
+    let selected = |h: &Harness| -> Vec<String> {
+        let layers = h.session().lock().selected_layers.clone();
+        let name = |l: &PrimPath| query::display_name_of(&h.stage, l);
+        layers.iter().map(name).collect()
+    };
+    // One that is not open.
+    assert!(drop(&mut h, &mut project, &[&shot, &plate], &film));
+    assert_eq!(layers(&h, &film), ["Shot", "Plate"]);
+    assert_eq!(selected(&h), ["Shot", "Plate"]);
+    assert_eq!(h.session().lock().active_comp.as_ref(), Some(&film));
+    // One with a layer that is selected: not above that one, but on top of all.
+    let below = query::comp_layers(&h.stage, &shot);
+    let above = json!({"comp": shot, "kind": "null", "name": "Above"});
+    h.run("layer.create", above);
+    h.session().lock().open_comp(&shot);
+    h.session().lock().selected_layers = below;
+    assert!(drop(&mut h, &mut project, &[&plate], &shot));
+    assert_eq!(layers(&h, &shot), ["Plate", "Above", "Below"]);
+    assert_eq!(selected(&h), ["Plate"]);
+    for (items, on, why) in [
+        (vec![&film], &film, "itself"),
+        (vec![&film], &shot, "it is in there"),
+        (vec![&folder], &shot, "a folder"),
+    ] {
+        assert!(!drop(&mut h, &mut project, &items, on), "{why}");
+    }
+    assert_eq!(layers(&h, &shot), ["Plate", "Above", "Below"]);
+    h.stage.undo(&h.author).unwrap();
+    assert_eq!(layers(&h, &shot), ["Above", "Below"]);
+    h.stage.undo(&h.author).unwrap();
+    h.stage.undo(&h.author).unwrap();
+    assert!(layers(&h, &film).is_empty(), "both in one step");
 }
 
 /// AE: a comp or footage item dropped on the Project panel's New Composition
@@ -5405,7 +5526,17 @@ fn brush_drag_in_the_layer_panel_paints_one_stroke() {
     };
     let fx = crate::props::effect_nodes(&h.stage, &solid);
     let (_, rows) = label(&fx[0]);
-    let (brush, parts) = label(rows.last().unwrap());
+    let [.., brush, compositing] = &rows[..] else {
+        panic!("{rows:?}")
+    };
+    let (compositing, options) = label(compositing);
+    assert_eq!(
+        compositing, "Compositing Options",
+        "every effect has them last"
+    );
+    let options: Vec<String> = options.iter().map(|n| label(n).0).collect();
+    assert_eq!(options, ["Effect Opacity"]);
+    let (brush, parts) = label(brush);
     assert_eq!(brush, "Brush 1");
     let names: Vec<String> = parts.iter().map(|n| label(n).0).collect();
     assert_eq!(names, ["Path", "Stroke Options", "Transform: Brush 1"]);
@@ -7750,8 +7881,11 @@ fn frame_file_name_environment_layer_and_five_frame_preview() {
         "environment_layer"
     ));
 
-    let range =
-        crate::session::PreviewRange::Before(5).bounds(&info, info.frame_rate.frame_to_time(12));
+    let before = crate::session::PreviewOptions {
+        range: crate::session::PreviewRange::Before(5),
+        ..Default::default()
+    };
+    let range = before.range_of(&info, info.frame_rate.frame_to_time(12));
     assert_eq!(
         (
             info.frame_rate.time_to_frame(range.start),
@@ -7759,7 +7893,7 @@ fn frame_file_name_environment_layer_and_five_frame_preview() {
         ),
         (8, 13)
     );
-    let range = crate::session::PreviewRange::Before(5).bounds(&info, Time::ZERO);
+    let range = before.range_of(&info, Time::ZERO);
     assert_eq!(
         (range.start, info.frame_rate.time_to_frame(range.end)),
         (Time::ZERO, 1)
@@ -7784,12 +7918,9 @@ fn r_reveals_every_rotation_of_3d_layers_and_cameras() {
     )
     .unwrap();
     let shown = |h: &Harness, layer: &PrimPath, attr: &str| -> Vec<String> {
-        crate::props::revealed(&h.stage, layer, &Reveal::Attrs(vec![attr.into()]))
+        crate::reveal::items(&h.stage, layer, &Reveal::Attrs(vec![attr.into()]))
             .into_iter()
-            .filter_map(|n| match n {
-                crate::props::Node::Prop { attr, .. } => Some(attr),
-                _ => None,
-            })
+            .map(|(_, attr)| attr)
             .collect()
     };
     let all = [

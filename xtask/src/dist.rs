@@ -10,7 +10,7 @@
 //! once those budgets are marked `enforced` in `tools/size-budget/budget.toml`.
 
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write as _};
+use std::io::{self, BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -79,6 +79,8 @@ fn copy_third_party_notices(ws: &Workspace, dest: &Path) -> Result<()> {
 
 /// The market as it was published last with our plug-ins of it, so that it shows and installs them
 /// where nobody answers (`bae_market::Market::known`). Without `market/catalog.signed` there is none.
+/// Our effects and presets are there without being installed: unpacked, in `built-in/<id>`
+/// (`bae_plugin::built_in`). What runs scripts is for the user to install, and a template is a file.
 fn copy_market(ws: &Workspace, dest: &Path) -> Result<()> {
     let from = ws.workspace_root.join("market");
     let Ok(text) = fs::read_to_string(from.join("catalog.signed")) else {
@@ -96,8 +98,37 @@ fn copy_market(ws: &Workspace, dest: &Path) -> Result<()> {
         if url.starts_with("packages/") {
             crate::market::here(&from, package)
                 .context("not what was signed: publish the market, then copy its catalog here")?;
-            copy_file(&from.join(url), &to.join(url))?;
+            let is = |key: &str, one_of: &[&str]| {
+                let value = plugin[key].as_str().or(plugin["versions"][0][key].as_str());
+                value.is_some_and(|value| one_of.contains(&value))
+            };
+            if is("kind", &["effect", "preset"]) && is("level", &["content"]) {
+                let id = plugin["id"].as_str().context("a plug-in without an id")?;
+                unpack(&from.join(url), &to.join("built-in").join(id)).context(id.to_owned())?;
+            } else {
+                copy_file(&from.join(url), &to.join(url))?;
+            }
         }
+    }
+    Ok(())
+}
+
+/// Writes what is in the zip `from` into the folder `to`.
+fn unpack(from: &Path, to: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(File::open(from)?)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry
+            .enclosed_name()
+            .context("a file outside of its folder")?;
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content)?;
+        let to = to.join(name);
+        fs::create_dir_all(to.parent().unwrap_or(&to))?;
+        write_file(&to, &content)?;
     }
     Ok(())
 }
@@ -1123,6 +1154,33 @@ mod tests {
         assert_eq!(there("catalog.signed"), text.as_bytes());
         assert_eq!(there("packages/ours-1.0.0.baeplugin"), b"ours");
         assert_eq!(fs::read_dir(to.join("market/packages")).unwrap().count(), 1);
+
+        // An effect of ours is there at once: its files, not a package of them. One with a script
+        // is not.
+        let mut zip = ZipWriter::new(File::create(from.join("packages/dots.baeplugin")).unwrap());
+        for name in ["bae-plugin.toml", "shaders/dots.wgsl"] {
+            let options = SimpleFileOptions::default();
+            zip.start_file(name, options).unwrap();
+            zip.write_all(name.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let (size, sha256) =
+            crate::sign::signature::measure(&from.join("packages/dots.baeplugin")).unwrap();
+        for (level, unpacked) in [("content", true), ("script", false)] {
+            let catalog = serde_json::json!({"number": 4, "plugins": [
+                {"id": "org.bae.dots", "kind": "effect", "versions": [{"level": level, "package":
+                    {"url": "packages/dots.baeplugin", "size": size, "sha256": sha256}}]},
+            ]});
+            let text = format!("BAE-MARKET 4\ned25519 0\n{catalog}\n");
+            fs::write(from.join("catalog.signed"), &text).unwrap();
+            let to = tmp.join(level);
+            copy_market(&ws, &to).unwrap();
+            let shader = to.join("market/built-in/org.bae.dots/shaders/dots.wgsl");
+            assert_eq!(shader.is_file(), unpacked);
+            let package = to.join("market/packages/dots.baeplugin");
+            assert_eq!(package.is_file(), !unpacked);
+        }
+        fs::write(from.join("catalog.signed"), &text).unwrap();
 
         // Another package than the one that was signed does not go out.
         fs::write(from.join("packages/ours-1.0.0.baeplugin"), b"mine").unwrap();

@@ -44,6 +44,41 @@ pub(super) unsafe fn marker<'a>(marker: ae::AEGP_MarkerValP) -> Option<&'a mut M
     there.then(|| unsafe { &mut *marker.cast::<Marker>() })
 }
 
+/// Those of them in the shape values had up to AEGP_StreamSuite2 and AEGP_KeyframeSuite3.
+static OLD: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+
+/// `m` as the old versions give a marker: a handle to four texts.
+pub(super) fn old_marker(m: &Marker) -> ae::AEGP_MarkerValH {
+    // SAFETY: all-zero is a value: four empty texts.
+    let mut old: Box<ae::AEGP_MarkerVal> = Box::new(unsafe { std::mem::zeroed() });
+    let [comment, chapter, url, target, _] = &m.texts;
+    fn put(text: &str, to: &mut [ae::A_char]) {
+        let bytes = crate::host::platform_text_in(text, to.len());
+        for (to, b) in to.iter_mut().zip(bytes) {
+            *to = b as ae::A_char;
+        }
+    }
+    put(comment, &mut old.nameAC);
+    put(url, &mut old.urlAC);
+    put(target, &mut old.targetAC);
+    put(chapter, &mut old.chapterAC);
+    let handle = Box::into_raw(Box::new(Box::into_raw(old)));
+    let mut live = OLD.lock().unwrap_or_else(PoisonError::into_inner);
+    live.insert(handle as usize);
+    handle
+}
+
+/// Lets go of the old `marker`; whether it was one.
+pub(super) fn free_old(marker: ae::AEGP_MarkerValH) -> bool {
+    let mut live = OLD.lock().unwrap_or_else(PoisonError::into_inner);
+    let was = live.remove(&(marker as usize));
+    if was {
+        // SAFETY: two boxes from `old_marker`, freed once.
+        unsafe { drop(Box::from_raw(*Box::from_raw(marker))) };
+    }
+    was
+}
+
 /// The marker a marker stream's keyframe is.
 pub(super) fn of_key(value: &bae_model::Value) -> Option<Marker> {
     serde_json::from_str(value.as_str()?).ok()

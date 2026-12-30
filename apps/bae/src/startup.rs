@@ -75,6 +75,7 @@ pub fn run(mut app: App, dirs: AppDirs) -> ExitCode {
         tracing::warn!("the previous session crashed; report: {}", report.display());
         app.insert_resource(crate::emergency::PreviousCrash {
             copy: crate::emergency::recovery_copy(&report),
+            card: crate::emergency::card_was_gone(&report),
         });
     }
     if !is_subcommand {
@@ -88,6 +89,8 @@ pub fn run(mut app: App, dirs: AppDirs) -> ExitCode {
             }),
             plugged,
         );
+        let tools = plugged_tools(&app);
+        app.insert_resource(tools);
         bae_ui_motion::register_preset_writer(
             &mut app,
             std::sync::Arc::new(bae_host::aep::write_preset),
@@ -119,7 +122,12 @@ pub fn run(mut app: App, dirs: AppDirs) -> ExitCode {
     crate::folders::begin(menus, dirs.clone(), added);
     if !global.safe_mode && cli::loads_plugins(&invocation, &registry) {
         bae_plugin::load_installed(&app);
-        bae_aex::load_installed(&mut app, is_subcommand);
+        let reading = match cli::asks_for_plugins(&invocation, &registry) {
+            true => bae_aex::Reading::AsAsked,
+            false if is_subcommand => bae_aex::Reading::First,
+            false => bae_aex::Reading::InBackground,
+        };
+        bae_aex::load_installed(&mut app, reading);
     }
     if !is_subcommand {
         let runtime = app.resource::<bae_plugin::PluginRuntime>().cloned();
@@ -162,14 +170,77 @@ pub fn run(mut app: App, dirs: AppDirs) -> ExitCode {
     }
 }
 
+/// The scripts and project templates of the loaded plug-ins: who looks for one among the effects is
+/// told where it is.
+fn plugged_tools(app: &App) -> bae_ui_motion::effects::PluggedTools {
+    use bae_ui::{Invocation, tr};
+    use bae_ui_motion::effects::PluggedTool;
+    let runtime = app.resource::<bae_plugin::PluginRuntime>().cloned();
+    let at = |what: &str, menu: &str| {
+        let way: Vec<&str> = menu.split('/').map(tr).collect();
+        tr(what).replace("{place}", &way.join(" > "))
+    };
+    let find = move || {
+        let Some(runtime) = &runtime else {
+            return Vec::new();
+        };
+        let scripts = runtime.scripts().into_iter().map(|script| {
+            let title = script.info.title.to_string();
+            let zh = script.name_zh.unwrap_or_default();
+            let chinese = bae_ui::i18n::lang() == bae_ui::i18n::Lang::Zh && !zh.is_empty();
+            PluggedTool {
+                find: format!("{title}\n{zh}"),
+                name: if chinese { zh } else { title },
+                place: at("Script: {place}", bae_plugin::scripts::MENU),
+                button: tr("Run").to_owned(),
+                does: Invocation::new(script.info.id.to_string()),
+            }
+        });
+        let templates = runtime.templates().into_iter().map(|template| {
+            let name = tr(&template.name).to_owned();
+            PluggedTool {
+                find: format!("{}\n{name}", template.name),
+                name,
+                place: at("Project template: {place}", "File/New/From Template"),
+                button: tr("New Project from It").to_owned(),
+                does: Invocation::with_params(
+                    bae_ui::action::ids::NEW_PROJECT,
+                    serde_json::json!({ "template": template.path }),
+                ),
+            }
+        });
+        let off = runtime.with_host(|host| host.switched_off().to_vec());
+        let off = off.into_iter().map(|effect| {
+            let zh = effect.name_zh.unwrap_or_default();
+            let chinese = bae_ui::i18n::lang() == bae_ui::i18n::Lang::Zh && !zh.is_empty();
+            let mut market = Invocation::plugin_market();
+            market.params["search"] = effect.name.as_str().into();
+            PluggedTool {
+                find: format!("{}\n{zh}", effect.name),
+                name: if chinese { zh } else { effect.name },
+                place: tr("Too slow for this graphics card, switched off").to_owned(),
+                button: tr("Plug-in Market...").to_owned(),
+                does: market,
+            }
+        });
+        scripts.chain(templates).chain(off).collect()
+    };
+    bae_ui_motion::effects::PluggedTools(Box::new(find))
+}
+
 /// The animation presets of the loaded plug-ins, by the names the user knows them by.
 fn plugged_presets(app: &App) -> bae_ui_motion::FindPlugged {
     let runtime = app.resource::<bae_plugin::PluginRuntime>().cloned();
     let tr = |s: &str| bae_ui::tr(s).to_owned();
     Box::new(move || {
         let files = runtime.iter().flat_map(|r| r.presets());
-        files
-            .map(|f| (tr(&f.plugin_name), tr(&f.name), f.path))
-            .collect()
+        let presets = files.map(|f| bae_ui_motion::PluggedPreset {
+            plugin: tr(&f.plugin_name),
+            name: tr(&f.name),
+            // (In English there is nothing else to find it by: who has BAE so types so.)
+            also: format!("{}\n{}", f.name, f.plugin_name),
+            path: f.path,
+        });
+        presets.collect()
     })
 }

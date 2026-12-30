@@ -30,7 +30,9 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use parking_lot::Mutex;
 
 use crate::diag::Diagnostic;
-use crate::host::{AppEffectRegistries, LoadError, PluginDir, PluginHost, Scope, UnloadReport};
+use crate::host::{
+    AppEffectRegistries, Candidate, LoadError, PluginDir, PluginHost, Scope, UnloadReport,
+};
 use crate::package::{DirSource, Package, PackageSource};
 use crate::settings::PluginSettings;
 use crate::trial::Trials;
@@ -101,6 +103,8 @@ impl PluginRuntime {
         let settings = self.settings.as_ref().map(|file| file.load().value);
         let mut host = self.host.lock();
         if let Some(settings) = settings {
+            let slow = settings.disabled.iter().filter(|id| settings.too_slow(id));
+            host.set_slow(slow.cloned().collect());
             host.set_disabled(settings.disabled);
         }
         host
@@ -136,6 +140,17 @@ impl PluginRuntime {
     /// Their project templates.
     pub fn templates(&self) -> Vec<PluginFile> {
         self.files(|m| &m.templates)
+    }
+
+    /// The scripts of the loaded plug-ins that are in a menu.
+    pub fn scripts(&self) -> Vec<crate::scripts::ScriptEntry> {
+        let host = self.host.lock();
+        let entries = (host.plugins()).filter_map(|p| Some(&p.package.scripts.as_ref()?.entries));
+        entries
+            .flatten()
+            .filter(|e| e.menu.is_some())
+            .cloned()
+            .collect()
     }
 
     /// Problems found by the last [`PluginRuntime::load_dirs`], by package path.
@@ -180,7 +195,13 @@ impl PluginRuntime {
     }
 }
 
-/// The plugin search directories: user, system and bundled (from `dirs`), plus
+/// Where BAE's own effects and presets of the plug-in market are, each in a folder of its id: they
+/// are there without anybody having installed them (`cargo xtask dist` puts them there).
+pub fn built_in(dirs: &AppDirs) -> Option<PathBuf> {
+    Some(dirs.shipped("market")?.join("built-in"))
+}
+
+/// The plugin search directories: user, system and bundled (from `dirs`), what is built in, plus
 /// [`PLUGIN_PATH_ENV`] entries with project scope.
 pub fn plugin_dirs(dirs: &AppDirs) -> Vec<PluginDir> {
     let mut out: Vec<PluginDir> = std::env::var_os(PLUGIN_PATH_ENV)
@@ -199,6 +220,7 @@ pub fn plugin_dirs(dirs: &AppDirs) -> Vec<PluginDir> {
         };
         PluginDir::new(d.path, scope)
     }));
+    out.extend(built_in(dirs).map(|path| PluginDir::new(path, Scope::BuiltIn)));
     out
 }
 
@@ -296,7 +318,7 @@ pub fn run(ctx: &mut SubcommandContext<'_>) -> anyhow::Result<ExitCode> {
         .unwrap_or_default();
     match ctx.matches.subcommand() {
         Some(("runner", _)) => Ok(crate::native::runner_main()),
-        Some(("check", m)) => check(m),
+        Some(("check", m)) => check(m, &dirs),
         Some(("list", m)) => {
             let runtime = ctx.app.resource::<PluginRuntime>();
             list(m, &dirs, runtime)
@@ -338,7 +360,7 @@ pub fn args(cmd: Command) -> Command {
 }
 
 /// `bae plugin check`: exit 0 when every package loads (warnings allowed).
-fn check(m: &ArgMatches) -> anyhow::Result<ExitCode> {
+fn check(m: &ArgMatches, dirs: &[PluginDir]) -> anyhow::Result<ExitCode> {
     let mut ok = true;
     for dir in m.get_many::<PathBuf>("dirs").into_iter().flatten() {
         let shown = dir.display();
@@ -368,6 +390,15 @@ fn check(m: &ArgMatches) -> anyhow::Result<ExitCode> {
                         effects.join(", ")
                     }
                 );
+                let mut advice = crate::advice::advise(&p);
+                let before = installed_before(&p, dirs);
+                advice.extend(before.and_then(|before| crate::advice::since(&p, &before)));
+                if !advice.is_empty() {
+                    println!("{}", bae_i18n::tr(crate::advice::HEADING));
+                }
+                for (n, advice) in advice.iter().enumerate() {
+                    println!("  {}. {}", n + 1, advice.text);
+                }
             }
             Err(diags) => {
                 ok = false;
@@ -383,6 +414,17 @@ fn check(m: &ArgMatches) -> anyhow::Result<ExitCode> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// The version of it that people have, as far as this computer knows: the newest one below that
+/// which is checked.
+fn installed_before(package: &Package, dirs: &[PluginDir]) -> Option<Package> {
+    let number = |c: &Candidate| c.manifest.plugin.version.clone();
+    let found = PluginHost::scan(dirs).candidates.into_iter();
+    let before =
+        found.filter(|c| c.manifest.plugin.id == package.id() && number(c) < *package.version());
+    let before = before.max_by_key(number)?;
+    Package::load(&DirSource::new(before.path)).ok()
 }
 
 /// One row of `bae plugin list`.
@@ -409,6 +451,7 @@ struct Row {
 
 fn scope_name(scope: Scope) -> &'static str {
     match scope {
+        Scope::BuiltIn => "built in",
         Scope::Bundled => "bundled",
         Scope::System => "system",
         Scope::User => "user",

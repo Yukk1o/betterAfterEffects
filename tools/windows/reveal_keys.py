@@ -1,5 +1,5 @@
-"""U, UU, E and EE pressed for real in BAE's Timeline: what it lists, and that the text of long
-expressions stays away until it is asked for (Windows).
+"""P, S, U, UU, E and EE pressed for real in BAE's Timeline, alone, after each other and with Shift: what
+it lists, and that the text of long expressions stays away until it is asked for (Windows).
 
     python tools/windows/reveal_keys.py path/to/bae.exe out_folder project.aep
 
@@ -29,13 +29,21 @@ c.openInViewer(); c.time = 1.2; "made";
 """
 # (Opacity is under the long text of Rotation, where the Timeline of the default workspace ends.)
 ALL = ("Position", "Rotation", "Scale", "Anchor Point", "Color", "Fill")
-# The keys, what is selected, what is listed of ALL, the expressions whose text is there.
+# The keys (a comma: long after each other), what is selected, what is listed of ALL, the expressions whose
+# text is there.
 CASES = [
     ("U", "Solid", ("Position", "Rotation", "Color", "Fill"), ()),
     ("U U", "Solid", ("Position", "Rotation", "Scale", "Color", "Fill"), ("Rotation", "Scale")),
     ("E", "Solid", ("Fill",), ()),
     ("E E", "Solid", ("Rotation", "Scale"), ("Rotation", "Scale")),
     ("U", "Still", (), ()),
+    ("P, S", "Solid", ("Scale",), ()),
+    ("P, Shift+S", "Solid", ("Position", "Scale"), ()),
+    ("P, Shift+S, P", "Solid", (), ()),
+    ("Shift+P", "Solid", (), ()),
+    ("U, P", "Solid", (), ()),
+    ("U, S", "Solid", ("Scale",), ()),
+    ("U, Shift+E", "Solid", ("Position", "Rotation"), ()),
 ]
 
 
@@ -67,10 +75,13 @@ def main():
 
     for keys, layer, want, open_texts in CASES:
         desk.ready(f'c.layer("{layer}").selected = true', 1.2)
-        time.sleep(1.5)  # (Not the second press of the key before.)
-        press(keys)
+        # (First closed: no case lists Opacity, so T does, and closes it. Long after each other: at once it
+        # would be the second press of the key before.)
+        for stroke in ("T, T, " + keys).split(", "):
+            time.sleep(1.5)
+            press(stroke)
         good = until(lambda: listed(layer) == (want, open_texts), 8, None)
-        bae.shot("_".join(keys.split()) + "_" + layer)
+        bae.shot("_".join(keys.replace(",", "").split()) + "_" + layer)
         rows, texts = listed(layer)
         results.add(bool(good), f"{keys} on {layer}: lists {', '.join(rows) or 'nothing'}; text of {', '.join(texts) or 'none'}")
     # The arrow of the expression.

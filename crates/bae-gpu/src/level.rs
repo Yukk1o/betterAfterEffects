@@ -164,7 +164,6 @@ impl Limits {
                 drawn_part: 6,
                 footage_part: 8,
                 decoders: 2,
-                frames: 1,
                 plug_in_processes: 2,
                 play_pixels: 960 * 540,
                 ..USUAL
@@ -388,7 +387,7 @@ mod tests {
         }
         assert_eq!(in_effect(Chosen::Auto, true), USUAL);
         let low = in_effect(Chosen::Level(Level::Low), false);
-        assert!(low.most < USUAL.most && low.frames < USUAL.frames);
+        assert!(low.most < USUAL.most && low.plug_in_processes < USUAL.plug_in_processes);
         let own = Chosen::Custom(Custom {
             percent: 30,
             drawn_least: 0,

@@ -7,6 +7,7 @@ mod cards;
 mod details;
 mod installed;
 mod panel;
+mod place;
 mod service;
 #[cfg(test)]
 mod tests;
@@ -33,8 +34,7 @@ impl AppModule for MarketUiModule {
     }
 
     fn build(&self, app: &mut AppBuilder) {
-        bae_market::register_words();
-        bae_ui::i18n::register(words::ZH);
+        register_words();
         app.register(
             PANEL,
             PanelKind::new("Plug-in Market", |spawn| {
@@ -45,6 +45,12 @@ impl AppModule for MarketUiModule {
         app.register_arc::<dyn DialogHost>("bae-ui-market", Arc::new(Host))
             .expect("bae-ui-market registers one dialog host");
     }
+}
+
+/// Adds the panel's Chinese to the interface's table.
+pub fn register_words() {
+    bae_market::register_words();
+    bae_ui::i18n::register(words::ZH);
 }
 
 fn is_package(path: &std::path::Path) -> bool {
@@ -68,6 +74,11 @@ impl DialogHost for Host {
         let Some(service) = cx.resources.get::<Arc<Service>>().cloned() else {
             return;
         };
+        // (Said in the main window, whether or not the market is still open.)
+        let said = service.state().said.take();
+        if let Some(said) = said {
+            cx.notice(said);
+        }
         // A `.baeplugin` dropped anywhere onto the window is installed.
         let dropped = ctx.input(|i| {
             let paths = i.raw.dropped_files.iter().map(|f| f.path().to_owned());

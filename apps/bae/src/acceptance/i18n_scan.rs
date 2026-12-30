@@ -13,6 +13,12 @@ use super::*;
 pub(super) const ALLOWED: &[&str] = &[
     // The Project panel's color depth button ("8 bpc", as in AE's Chinese UI).
     "bpc",
+    // The About page: who makes BAE, what their site is called, the systems it runs on.
+    "LLLL",
+    "RimLight",
+    "Studio",
+    "macOS",
+    "Windows",
     // Product, formats, color models, codecs.
     "BAE",
     "PNG",

@@ -405,7 +405,33 @@ fn stage(market: &Market, from: &Path) -> Result<(Staged, Origin, String), Probl
     Ok((staged, found.origin(), found.address().to_string()))
 }
 
+/// The plug-in `from` names, if it comes with BAE and nobody has a newer one: there is nothing to
+/// install, it is only loaded again.
+fn comes_along(market: &Market, from: &Path) -> Result<Option<Answer>, Problem> {
+    let there = as_id(from).and_then(|id| market.store.get(id).ok());
+    let Some(there) = there.filter(|there| there.built_in) else {
+        return Ok(None);
+    };
+    let catalog = any_catalog(market);
+    let newest = catalog.as_ref().and_then(|c| c.get(there.id())?.newest());
+    let version = &there.record.version;
+    if newest.is_some_and(|newest| newest.version > *version) {
+        return Ok(None);
+    }
+    market.store.enable(there.id(), true)?;
+    let (name, version) = (name(&there.manifest, &there.locale), version.to_string());
+    let with = [("{name}", name.as_str()), ("{version}", &version)];
+    let json = Fields::new("unchanged").with("id", there.id());
+    Ok(Some(Answer::new(
+        said("{name} {version} comes with BAE.", &with),
+        json.with("version", version.as_str()),
+    )))
+}
+
 fn install(market: &Market, matches: &ArgMatches) -> Result<Answer, Problem> {
+    if let Some(answer) = comes_along(market, path(matches))? {
+        return Ok(answer);
+    }
     let (staged, origin, again) = stage(market, path(matches))?;
     let approval = matches.get_one::<String>("approve").map(String::as_str);
     let (text, json) = match put(market, staged, origin, approval)? {
@@ -705,7 +731,10 @@ fn each(
 
 fn remove(store: &Store, id: &str) -> Result<Line, Problem> {
     let gone = store.remove(id)?;
-    let text = "{name} is removed. Projects that use it keep what they have of it.";
+    let text = match gone.built_in {
+        true => "{name} comes with BAE. It stays there and is not loaded any more.",
+        false => "{name} is removed. Projects that use it keep what they have of it.",
+    };
     let name = name(&gone.manifest, &gone.locale);
     let json = Fields(Map::new()).with("version", gone.record.version.to_string());
     Ok((said(text, &[("{name}", &name)]), json))
@@ -888,6 +917,8 @@ fn info_installed(installed: &Installed) -> Answer {
     let here = Fields(Map::new())
         .with("path", shown(&installed.path))
         .with("enabled", installed.enabled)
+        .with("built_in", installed.built_in)
+        .with("too_slow", installed.too_slow)
         .with("changed", changed)
         .with("fingerprint", installed.record.fingerprint.as_str())
         .with("origin", as_json(&installed.record.origin));

@@ -478,7 +478,7 @@ fn fills(layer: &RenderLayer) -> bool {
         && layer.blend_mode == BlendMode::Normal
         && !layer.preserve_transparency
         && layer.track_matte.is_none()
-        && layer.effect_masks.is_empty()
+        && layer.effect_limits.is_empty()
         && MaskStack::new(&layer.masks).is_none()
 }
 

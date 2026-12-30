@@ -7,7 +7,7 @@ use std::ffi::{c_char, c_void};
 use std::sync::Mutex;
 
 use after_effects_sys as ae;
-use bae_aex_host::ipc::CompInfo;
+use bae_aex_host::ipc::{CompInfo, LayerKind};
 
 use super::script::idle_comp;
 use super::{STUB_SLOTS, Stub, bad, by_name, fresh, ok};
@@ -24,10 +24,13 @@ fn comp() -> Option<CompInfo> {
 }
 
 /// How many frames a second the source of the effect's layer has: AE counts a still's as
-/// 30. `None`: there is no layer.
+/// 30, and a text or shapes, which have none, as the comp does. `None`: there is no layer.
 fn layers_rate() -> Option<[u32; 2]> {
     // SAFETY: called while the plug-in runs a command.
     let frame = unsafe { running() }?.frame.as_ref()?;
+    if matches!(frame.when.layer.kind, LayerKind::Text | LayerKind::Shape) {
+        return Some(of_comp().0);
+    }
     let slot = frame.slot(frame.when.layer.id);
     let source = slot.and_then(|s| s.facts.as_ref()?.source.as_ref());
     let moves = source.filter(|s| s.duration > 0.0 && s.frame_rate[0] > 0);

@@ -317,9 +317,93 @@ fn what_does_not_belong_into_a_plug_in_is_not_installed() {
     assert_eq!(as_id(TINT, &native), Problem::Native);
     let newer = format!("host = \">=99\"\n{EFFECT}");
     assert!(matches!(as_id(TINT, &newer), Problem::Misfit(_)));
+    // What only a later BAE knows is no mistake: it says which one it is for.
+    let later = format!("host = \">=99.1\"\n[[skin]]\nid = \"dusk\"\n{EFFECT}");
+    let problem = as_id(TINT, &later);
+    assert!(problem.sentence().contains("needs BAE 99.1 or newer"));
+    assert!(matches!(problem, Problem::Misfit(_)));
+    let later = manifest(TINT, "1.0.0", "[[skin]]\nid = \"dusk\"");
+    let later = later.replace("api = \"1.0\"", "api = \"1.99\"");
+    let later = place.folder("later", &[("bae-plugin.toml", &later)]);
+    assert_eq!(place.install(&later), Err(Problem::NewerPackage));
+    let wrong = place.folder(
+        "wrong",
+        &[(
+            "bae-plugin.toml",
+            &manifest(TINT, "1.0.0", "[[skin]]\nid = \"dusk\""),
+        )],
+    );
+    assert!(matches!(place.install(&wrong), Err(Problem::Invalid(_))));
     let elsewhere = format!("platforms = [\"ios-aarch64\"]\n{EFFECT}");
     assert!(matches!(as_id(TINT, &elsewhere), Problem::Misfit(_)));
     assert!(place.there().is_empty(), "{:?}", place.there());
+}
+
+/// BAE's own effects and presets are there without being installed. Nobody can remove them: they
+/// are switched off, and stay so. A newer one from the market takes their place.
+#[test]
+fn what_comes_with_bae_is_there_until_it_is_switched_off() {
+    let mut place = Place::new();
+    let program = place.root.path().join("app");
+    place.dirs.bundled_plugins = Some(program.join("Plug-ins"));
+    place.store = Store::new(&place.dirs);
+    let ours = program.join("market/built-in").join(TINT);
+    fs::create_dir_all(ours.parent().unwrap()).unwrap();
+    fs::rename(place.tint("1.0.0"), &ours).unwrap();
+    let app = place.app();
+    let runtime = app.resource::<PluginRuntime>().unwrap();
+    let dirs = plugin_dirs(&place.dirs);
+    let effect = "org.test.tint/tint";
+    let version = |major, minor| semver::Version::new(major, minor, 0);
+
+    assert_eq!(runtime.search_again(&dirs), (1, 0));
+    assert_eq!(runtime.presets().len(), 1);
+    let there = place.store.get(TINT).unwrap();
+    assert!(there.built_in && there.enabled && !there.changed());
+    assert_eq!(there.path, ours);
+    assert!(place.there().is_empty(), "nothing was installed");
+
+    place.store.remove(TINT).unwrap();
+    assert_eq!(runtime.search_again(&dirs), (0, 1));
+    assert_eq!(runtime.search_again(&dirs), (0, 0));
+    assert!(ours.is_dir() && !place.store.get(TINT).unwrap().enabled);
+    place.store.enable(TINT, true).unwrap();
+    assert_eq!(runtime.search_again(&dirs), (1, 0));
+
+    // Too slow for the graphics card: BAE switched it off, and says what is not there and why.
+    let settings = bae_plugin::PluginSettings::file(&place.dirs.config);
+    let mut slow = settings.load().value;
+    slow.disabled.insert(TINT.into());
+    slow.tried.insert(
+        format!("{effect}#0000000000000000@a card"),
+        "too slow".into(),
+    );
+    settings.save(&slow).unwrap();
+    assert_eq!(runtime.search_again(&dirs), (0, 1));
+    assert!(place.store.get(TINT).unwrap().too_slow);
+    let off = runtime.with_host(|host| host.switched_off().to_vec());
+    assert_eq!((off.len(), off[0].effect.as_str()), (1, effect));
+    assert_eq!(off[0].name_zh.as_deref(), Some("测试染色"));
+    place.store.enable(TINT, true).unwrap();
+    assert_eq!(runtime.search_again(&dirs), (1, 0));
+    assert!(runtime.with_host(|host| host.switched_off().is_empty()));
+
+    let done = place.install(&place.tint("1.1.0"));
+    assert_eq!(done, Ok(bae_market::Done::Instead(version(1, 0))));
+    assert_eq!(runtime.search_again(&dirs), (1, 1));
+    let there = place.store.get(TINT).unwrap();
+    assert!(there.built_in && there.path != ours);
+    let back = place.store.go_back(TINT).unwrap();
+    assert_eq!(back.record.version, version(1, 0));
+    assert_eq!(back.record.unwanted, Some(version(1, 1)));
+
+    // The next BAE comes with a newer one than what is installed.
+    fs::remove_dir_all(&ours).unwrap();
+    fs::rename(place.tint("1.2.0"), &ours).unwrap();
+    let all = place.store.all();
+    assert_eq!((all.len(), &all[0].path), (1, &ours));
+    place.store.remove(TINT).unwrap();
+    assert!(place.there().is_empty() && !place.store.get(TINT).unwrap().enabled);
 }
 
 #[test]

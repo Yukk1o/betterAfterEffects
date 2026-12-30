@@ -327,11 +327,9 @@ impl Roto {
                     if selects {
                         // Without them first: only what they touch changes.
                         cutter.advance(matte, &field, &strokes, 0)?;
-                        cutter.hold()?;
-                    }
-                    cutter.advance(matte, &field, &strokes, count)?;
-                    if selects {
-                        cutter.correct(&image)?;
+                        cutter.correct(&image, &strokes, count)?;
+                    } else {
+                        cutter.advance(matte, &field, &strokes, count)?;
                     }
                 } else {
                     cutter.look(&image, 2)?;

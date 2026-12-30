@@ -297,11 +297,14 @@ fn what_is_done_once_to_several_layers_is_undone_once() {
     let did = names.values().flatten().count();
     assert!(faults.is_empty(), "{}", faults.join("\n"));
     assert!(did > FOR_THE_LAYERS.len(), "only {did} did anything");
-    // AE's names for what BAE does with several commands.
-    let toggled = names
-        .iter()
-        .find(|(k, _)| k.starts_with(motion::TOGGLE_KEY));
-    assert_eq!(toggled.unwrap().1.as_deref(), Some("Toggle Keyframes"));
+    // AE's names for what BAE does with several commands. (The layers have no sound and no
+    // masks: the keys for those do nothing, and leave nothing to undo.)
+    let named = |params: serde_json::Value| {
+        let what = format!("{} {params}", motion::TOGGLE_KEY);
+        names[&what].as_deref()
+    };
+    assert_eq!(named(json!({"attr": POSITION})), Some("Toggle Keyframes"));
+    assert_eq!(named(json!({"attr": "audio:levels"})), None);
 }
 
 fn key_times(h: &Ui, layers: &[PrimPath]) -> Vec<Vec<f64>> {

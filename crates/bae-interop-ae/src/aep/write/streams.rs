@@ -5,6 +5,7 @@ use super::super::{
 use super::*;
 use crate::export::{GRAD_COLORS, GRAD_OPACITY_STOPS, GRAD_STOPS};
 use bae_model::ColdSort as _;
+use bae_model::effect::curves;
 use bae_model::gradient::GradientColors;
 use bae_model::{Keyframe, Time};
 
@@ -71,7 +72,7 @@ pub(super) fn custom_data(param: &str, v: &Value) -> Result<Vec<u8>> {
         // As BAE 0.2.0 kept a palette.
         ("APC Colorama-0012", Value::Bytes(b)) if b.first() == Some(&b'[') => colorama_data(b),
         (liquify::PARAM, Value::FloatList(n)) => liquify::data(n),
-        ("ADBE MESH WARP-0004", Value::Bytes(b)) => mesh_warp::is_aes(b).then(|| b.to_vec()),
+        (mesh_warp::PARAM, Value::Bytes(b)) => mesh_warp::is_aes(b).then(|| b.to_vec()),
         ("Cryptomatte-0001" | "EXtractoR-0013", v) => exr_effects::encode(param, v),
         (_, Value::Bytes(b)) => Some(b.to_vec()),
         _ => None,
@@ -158,7 +159,7 @@ fn curves_data(n: &[f64]) -> Option<Vec<u8>> {
             if !(2..=16).contains(&p.len()) {
                 return None;
             }
-            for (i, v) in curve(p).into_iter().enumerate() {
+            for (i, v) in curves::through(p).into_iter().enumerate() {
                 tables[ch][i] = level(v);
             }
         }
@@ -181,49 +182,19 @@ fn curves_data(n: &[f64]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A curve through sorted `points` at 256 levels, as AE computes it (and
-/// BAE draws it, `bae_effects`' Curves): a natural cubic spline, flat
-/// outside the points. Matches the levels AE keeps exactly.
-fn curve(points: &[[f64; 2]]) -> [f64; 256] {
-    let n = points.len();
-    let mut second = vec![0.; n];
-    let mut rhs = vec![0.; n];
-    for i in 1..n - 1 {
-        let [x, y] = points[i];
-        let [x0, y0] = points[i - 1];
-        let [x1, y1] = points[i + 1];
-        let t = (x - x0) / (x1 - x0);
-        let den = t * second[i - 1] + 2.;
-        second[i] = (t - 1.) / den;
-        rhs[i] =
-            (6. * ((y1 - y) / (x1 - x) - (y - y0) / (x - x0)) / (x1 - x0) - t * rhs[i - 1]) / den;
-    }
-    for i in (0..n - 1).rev() {
-        second[i] = second[i] * second[i + 1] + rhs[i];
-    }
-    let mut i = 0;
-    std::array::from_fn(|k| {
-        let x = k as f64 / 255.;
-        while i + 1 < n && x >= points[i + 1][0] {
-            i += 1;
-        }
-        let [x0, y0] = points[i];
-        if i + 1 == n || x <= x0 {
-            return y0;
-        }
-        let [x1, y1] = points[i + 1];
-        let dx = x1 - x0;
-        let b = (x - x0) / dx;
-        let a = 1. - b;
-        a * y0
-            + b * y1
-            + ((a * a * a - a) * second[i] + (b * b * b - b) * second[i + 1]) * dx * dx / 6.
-    })
-}
-
 /// Whether the property `key` of `t` has Constrain Proportions off.
 pub(super) fn unlinked(t: &PrimTree, key: &str) -> bool {
     flag(t, &format!("{key}{}", super::super::UNLINKED), false)
+}
+
+/// The name of the font axis `axis`, for after it: without one After Effects 26.2.1 says that the whole
+/// file is damaged. (The number is the axis' four letters.)
+pub(in crate::aep) fn font_axis_name(axis: Option<f64>) -> Vec<u8> {
+    let axis = axis.and_then(|n| String::from_utf8((n as u32).to_be_bytes().into()).ok());
+    let (mut name, mut out) = (Chunks::default(), Chunks::default());
+    name.text(&format!("Font Axis {}", axis.unwrap_or_default()));
+    out.leaf(b"vfdn", &name.0);
+    out.0
 }
 
 impl Chunks {
@@ -665,12 +636,14 @@ impl Chunks {
                 "ADBE Mask Opacity",
                 "ADBE Mask Offset",
             ] {
-                if let Some(a) = m.spec.attrs.get(&names::encode_names(&[mn])) {
+                let key = names::encode_names(&[mn]);
+                if let Some(a) = m.spec.attrs.get(&key) {
                     if mn == "ADBE Mask Shape" {
                         let roto = flag(m, "ae:rotoBezier", false);
                         let roto = if roto { Roto::Mask } else { Roto::Off };
                         props.path(mn, a, timing, units, roto)?;
                     } else {
+                        let start = props.0.len();
                         props.property(
                             mn,
                             a,
@@ -681,6 +654,9 @@ impl Chunks {
                                 [1.; 3]
                             },
                         )?;
+                        if unlinked(m, &key) {
+                            props.unlink(start);
+                        }
                     }
                 }
             }
@@ -769,6 +745,14 @@ impl Chunks {
         self.subgroup(mesh::MATERIALS, all);
         Ok(())
     }
+    fn font_axis_name(&mut self, a: &AttrSpec) {
+        let value = a.value.iter().chain(a.keyframes.values().map(|k| &k.value));
+        let axis = value.into_iter().find_map(|v| match v {
+            Value::Vec2([_, axis]) => Some(*axis),
+            _ => None,
+        });
+        self.0.extend(font_axis_name(axis));
+    }
 
     pub(super) fn attributes(
         &mut self,
@@ -819,6 +803,9 @@ impl Chunks {
                 }
                 let start = self.0.len();
                 self.property(mn, a, timing, [1.; 3])?;
+                if mn.starts_with(property::FONT_AXIS) {
+                    self.font_axis_name(a);
+                }
                 if unlinked(t, k) {
                     self.unlink(start);
                 }
@@ -948,16 +935,16 @@ fn shape(v: Option<&Value>, place: Place, roto: Roto, stroke: Option<&PrimTree>)
     };
     shape.leaf(b"omtn", &tensions);
     if !p.feather.is_empty() {
-        shape.leaf(b"fth5", &feather_points(&p.feather));
+        shape.leaf(b"fth5", &feather_points(p));
     }
     Ok(shape)
 }
 
 /// A mask's variable-width feather points, 32 bytes each ([`crate::aep`]
 /// reads them back). An inner point's radius is negative.
-fn feather_points(points: &[bae_model::FeatherPoint]) -> Vec<u8> {
-    let mut data = Vec::with_capacity(points.len() * 32);
-    for f in points {
+fn feather_points(path: &bae_model::BezierPath) -> Vec<u8> {
+    let mut data = Vec::with_capacity(path.feather.len() * 32);
+    for f in &path.feather {
         let radius = if f.inner || f.radius < 0.0 {
             // What AE keeps for an inner point of radius 0.
             -f.radius.abs().max(1e-8)
@@ -966,7 +953,8 @@ fn feather_points(points: &[bae_model::FeatherPoint]) -> Vec<u8> {
         };
         data.extend(f.segment.to_le_bytes());
         data.extend((if f.hold { 2u32 } else { 0 }).to_le_bytes());
-        data.extend(f.t.to_be_bytes());
+        let part = path.part_of_segment(f.segment, f.t);
+        data.extend(part.to_be_bytes());
         data.extend(radius.to_be_bytes());
         data.extend((f.corner_angle as f32).to_be_bytes());
         data.extend((f.tension as f32).to_be_bytes());

@@ -940,7 +940,7 @@ fn a_dropped_app_releases_its_session() {
 fn after_crash(copy: Option<&str>) -> Ui {
     let mut g = Gui::new();
     g.workspace
-        .offer_crash_repair(copy.map(std::path::PathBuf::from));
+        .offer_crash_repair(copy.map(std::path::PathBuf::from), false);
     let mut h = gui_with(g);
     settle(&mut h);
     assert!(
@@ -1069,7 +1069,7 @@ fn opening_or_importing_closes_home_for_good() {
 #[test]
 fn crash_repair_options_come_before_home() {
     let mut g = Gui::new();
-    g.workspace.offer_crash_repair(None);
+    g.workspace.offer_crash_repair(None, false);
     g.workspace.start_without_project();
     let mut h = gui_with(g);
     settle(&mut h);

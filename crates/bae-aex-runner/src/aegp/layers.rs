@@ -959,7 +959,7 @@ unsafe extern "C" fn quality(layer: ae::AEGP_LayerH, out: *mut ae::AEGP_LayerQua
         return unsafe { put(out, ae::AEGP_LayerQual_WIREFRAME as ae::AEGP_LayerQuality) };
     }
     let Some((_, f)) = sent(layer) else {
-        let body = "return l.quality === LayerQuality.WIREFRAME ? 0 : l.quality === LayerQuality.DRAFT ? 1 : 2;";
+        let body = "return l.quality === LayerQuality.WIREFRAME ? 0 : (l.quality === LayerQuality.DRAFT ? 1 : 2);";
         // SAFETY: the plug-in's out value.
         return unsafe { answer(layer, "a layer's quality", body, out, |t| t.parse().ok()) };
     };
@@ -1985,7 +1985,7 @@ pub(super) mod tests {
             "{sent:#?}"
         );
         assert!(
-            sent.iter().any(|s| s.contains("var ids = [5];")),
+            sent.iter().any(|s| s.contains("var ids = [5],")),
             "{sent:#?}"
         );
     }

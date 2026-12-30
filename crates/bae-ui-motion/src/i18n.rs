@@ -126,6 +126,8 @@ pub(crate) const ZH: &[(&str, &str)] = &[
     // Composition viewer: an effect or the text renderer still warming up.
     ("Preparing…", "正在准备…"),
     ("Time Stretch", "时间伸缩"),
+    ("Layer In Time", "图层入点时间"),
+    ("Layer Out Time", "图层出点时间"),
     ("New Item", "新建项"),
     // Panel-scoped zoom shortcuts (timeline: = / -, viewer: . / , / ?)
     ("Zoom In Time", "放大时间"),
@@ -214,6 +216,7 @@ pub(crate) fn all() -> Vec<(&'static str, &'static str)> {
         crate::dialogs::photoshop_layers::ZH,
         crate::data_layers::ZH,
         crate::model_layers::ZH,
+        crate::attr_names::ZH,
         crate::dialogs::scene_edit::ZH,
         crate::dialogs::collect_files::ZH,
         crate::dialogs::package_project::ZH,

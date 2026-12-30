@@ -39,6 +39,8 @@ pub struct HotNumber<'a> {
     display: Option<&'a dyn Fn(f64) -> String>,
     parse: Option<ParseText<'a>>,
     edit_now: bool,
+    /// [`HotNumber::typed_from`].
+    own: Option<f64>,
 }
 
 impl<'a> HotNumber<'a> {
@@ -58,7 +60,15 @@ impl<'a> HotNumber<'a> {
             display: None,
             parse: None,
             edit_now: false,
+            own: None,
         }
+    }
+
+    /// The number the text field opens with and typing changes, where that is
+    /// not the one that is shown (AE: a value under an expression).
+    pub fn typed_from(mut self, own: Option<f64>) -> Self {
+        self.own = own;
+        self
     }
 
     /// Open the text field now with the value selected, so typing replaces it
@@ -225,20 +235,27 @@ impl Widget for HotNumber<'_> {
             } else {
                 self.format(*self.value)
             };
+            let typed = match self.own {
+                Some(own) if !self.mixed => self.format(own),
+                _ => text.clone(),
+            };
             let height = ui.spacing().interact_size.y;
             register_hot(ui, id);
             if self.edit_now && state.editing.is_none() {
-                state.editing = Some(text.clone());
+                state.editing = Some(typed.clone());
                 state.focus = true;
             }
             // Tabbed into from the previous (or next) value.
             if ui.data(|d| d.get_temp::<Id>(Id::new(HOT_NEXT))) == Some(id) {
                 ui.data_mut(|d| d.remove::<Id>(Id::new(HOT_NEXT)));
-                state.editing = Some(text.clone());
+                state.editing = Some(typed.clone());
                 state.focus = true;
             }
 
             if let Some(mut buf) = state.editing.take() {
+                if let Some(own) = self.own {
+                    *self.value = own;
+                }
                 let edit_id = id.with("edit");
                 let entering = std::mem::take(&mut state.focus);
                 if entering {
@@ -449,7 +466,7 @@ impl Widget for HotNumber<'_> {
             }
             // A click or an accessibility focus opens it for typing.
             if resp.clicked() || crate::a11y::focus_requested(&resp) {
-                state.editing = Some(text.clone());
+                state.editing = Some(typed.clone());
                 state.focus = true;
                 ui.ctx().request_repaint();
             }

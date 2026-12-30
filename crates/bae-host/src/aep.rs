@@ -460,7 +460,9 @@ fn made(
         Some(prev)
             if prev.older.is_none()
                 && prev.model.prims == model.prims
-                && prev.model.report.unsupported == model.report.unsupported =>
+                && prev.model.report.unsupported == model.report.unsupported
+                && !(aep::only_first_frames(&prev.bytes, &model).iter())
+                    .any(|(_, more_now)| *more_now) =>
         {
             prev.bytes.clone()
         }
@@ -471,11 +473,11 @@ fn made(
             // the project is not there when it is read again, the whole
             // project anew: without what BAE does not know of the file, but
             // saved.
-            let edited = source.and_then(|prev| {
-                let edited = aep::encode_edits(&prev.bytes, &prev.model, &model, effects);
+            let put_in = |prev: &AepSource, model: &Interchange| {
+                let edited = aep::encode_edits(&prev.bytes, &prev.model, model, effects);
                 let whole = edited.map_err(|e| e.to_string()).and_then(|bytes| {
                     let read = aep::ReadBack::of(&bytes);
-                    let read = read.and_then(|back| match back.missing(&model, true) {
+                    let read = read.and_then(|back| match back.missing(model, true) {
                         Some(missing) => Err(missing),
                         None => Ok(back),
                     });
@@ -483,10 +485,24 @@ fn made(
                     Ok((bytes, read))
                 });
                 whole
-                    .inspect_err(|e| {
-                        tracing::warn!("not put into the AE file, written anew: {e}");
-                    })
+                    .inspect_err(|e| tracing::warn!("not put into the AE file: {e}"))
                     .ok()
+            };
+            // Before all is written anew for an effect BAE cannot write as it is now, the
+            // effect stays what it is in the file.
+            let edited = source.and_then(|prev| {
+                put_in(prev, &model).or_else(|| {
+                    let as_before = aep::unwritable_as_before(&prev.model, &model, effects);
+                    let (kept, stayed) = as_before?;
+                    let done = put_in(prev, &kept)?;
+                    let effects = grouped_lines(stayed, REFUSED_LINES, REFUSED_PLACES);
+                    notes.push(
+                        tr("Saved. What was changed in the settings of these effects is not in the AE file; they are in it as they were: {effects}")
+                            .replace("{effects}", &effects.join("; ")),
+                    );
+                    written = Some(kept);
+                    Some(done)
+                })
             });
             // What no AE file can have; a new file more than a changed one.
             if !without {
@@ -558,6 +574,17 @@ fn made(
     let elsewhere = source.filter(|s| !s.is_beside(path));
     if let Some(placed) = elsewhere.and_then(|s| s.found.placed(&bytes, path)) {
         bytes = placed;
+    }
+    // (Said once, not at each save.)
+    let told = source.map_or_else(Vec::new, |s| aep::only_first_frames(&s.bytes, &s.model));
+    let short = aep::only_first_frames(&bytes, &model).into_iter();
+    let short: Vec<_> = short.filter(|one| !told.contains(one)).collect();
+    if !short.is_empty() {
+        let names: Vec<_> = short.into_iter().map(|(name, _)| name).collect();
+        notes.push(
+            tr("Saved. The folders of these image sequences could not be read, so the AE file has only their first frame. Save once more when they can: {files}")
+                .replace("{files}", &names.join(", ")),
+        );
     }
     Ok(Made {
         written: written.unwrap_or_else(|| model.clone()),
@@ -866,6 +893,12 @@ fn refused(lines: Vec<(String, String)>) -> AeRefused {
     }
 }
 
+/// What [`aep::UNREAD`] says, in words: After Effects has a name for a Roto Brush's strokes
+/// that nobody sees.
+fn not_read(what: &str) -> String {
+    what.replace(aep::roto::STROKES, tr("the strokes drawn in After Effects"))
+}
+
 /// What BAE did not read of the AE project `stage` was opened from: where and
 /// what.
 fn unread(stage: &bae_model::Stage) -> Vec<(String, String)> {
@@ -874,7 +907,7 @@ fn unread(stage: &bae_model::Stage) -> Vec<(String, String)> {
         let prim = stage.prim(prim);
         let noted = prim.as_ref().and_then(|p| p.value(aep::UNREAD)?.as_str());
         let noted = noted.unwrap_or_default().lines();
-        lines.extend(noted.map(|what| (place.clone(), format!("“{what}”"))));
+        lines.extend(noted.map(|what| (place.clone(), format!("“{}”", not_read(what)))));
     };
     for comp in bae_motion::query::comps(stage) {
         let name = bae_motion::query::display_name_of(stage, &comp);
@@ -1007,7 +1040,7 @@ fn unwritable_text(what: &aep::Unwritable) -> String {
         Unwritable::LayerContent(g) => tr("content of kind {kind}").replace("{kind}", g),
         Unwritable::NotRead(p) => {
             tr("“{what}”, which BAE did not read from the AE project it is from")
-                .replace("{what}", p)
+                .replace("{what}", &not_read(p))
         }
     }
 }
@@ -1219,6 +1252,114 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Lumetri with keyframes on all After Effects lets have them (`lumetri_keys.aep`): each
+    /// slider's are read, and split toning's, the wheels', the HSL key's and the correction's,
+    /// and they come back from a new AE project.
+    #[test]
+    fn lumetris_keyframes_are_read_and_written() {
+        use bae_model::effect::param_attr;
+        use bae_model::{PrimPath, Value};
+        let packed = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../crates/bae-interop-ae/tests/aep/lumetri_keys.aep.gz"
+        );
+        let mut theirs = Vec::new();
+        let mut packed = flate2::read::GzDecoder::new(std::fs::File::open(packed).unwrap());
+        std::io::Read::read_to_end(&mut packed, &mut theirs).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let defs = |m: &str| bae_effects::get(m).map(|b| b.registered_def());
+        // The effect of each layer, by the layer's name.
+        let read = |name: &str, bytes: &[u8]| {
+            let file = dir.path().join(name);
+            std::fs::write(&file, bytes).unwrap();
+            let (opened, (_, report)) = load_ae(&file, &defs).unwrap();
+            let stage = opened.project.stage;
+            let comp = bae_motion::query::comps(&stage)[0].clone();
+            let layers = bae_motion::query::comp_layers(&stage, &comp);
+            let effects = layers.into_iter().map(|l| {
+                let of = PrimPath::new(&format!("{l}/effects")).unwrap();
+                let name = stage.prim(&l).unwrap().value("name").cloned();
+                let name = name.unwrap().as_str().unwrap().to_owned();
+                (name, stage.children(&of)[0].clone())
+            });
+            let effects: std::collections::BTreeMap<_, _> = effects.collect();
+            (stage, effects, report)
+        };
+        let (stage, effects, report) = read("theirs.aep", &theirs);
+        // (A falloff for each of the key's three, and the correction's other wheels BAE does
+        // not draw.)
+        let lost = report.entries.iter().map(|e| e.what.as_str());
+        let lost = lost.filter(|what| what.starts_with("ADBE Lumetri-"));
+        let lost: std::collections::BTreeSet<_> = lost.collect();
+        assert_eq!(
+            Vec::from_iter(lost),
+            ["ADBE Lumetri-0073", "ADBE Lumetri-0085"]
+        );
+
+        let sliders = [
+            7, 8, 11, 12, 13, 14, 15, 16, 20, 26, 28, 29, 30, 31, 33, 51, 52, 53, 54, 63, 64, 65,
+            66, 81, 82, 86, 87, 88, 89, 90, 97, 121, 123,
+        ];
+        let view = stage.prim(&effects["sliders"]).unwrap();
+        for id in sliders {
+            let keys = view.attr(&param_attr(id)).map_or(0, |a| a.keyframes.len());
+            assert_eq!(keys, 2, "slider {id}");
+        }
+
+        // A new project of it: all is there again.
+        let app = AppEffects(defs);
+        let model = export::export(&stage, &Default::default());
+        let left_out = aep::unwritable(&model, &app);
+        let left_out: Vec<String> = left_out.iter().map(|i| i.to_string()).collect();
+        assert_eq!(left_out, [""; 0]);
+        let ours = aep::encode(&model, &app).unwrap();
+        // For After Effects to draw, and compare with its own.
+        if let Some(out) = std::env::var_os("BAE_NEW_AEP_OUT") {
+            std::fs::write(Path::new(&out).join("lumetri_keys_bae.aep"), &ours).unwrap();
+        }
+        let (again, there, _) = read("ours.aep", &ours);
+        let numbers = |v: &Value| match v {
+            Value::Color(c) => c.to_vec(),
+            v => v.as_f64().into_iter().collect(),
+        };
+        let keys = |stage: &Stage, effect: &PrimPath, id: u32| {
+            let view = stage.prim(effect).unwrap();
+            let keys = view.attr(&param_attr(id)).into_iter();
+            keys.flat_map(|a| &a.keyframes)
+                .map(|(t, k)| (*t, numbers(&k.value)))
+                .collect::<Vec<_>>()
+        };
+        // Colours of the wheels and how light they are, the key's colour, widths and falloff.
+        let data = (1001..=1009).chain(1013..=1016).chain([70]);
+        let all = data.flat_map(|id| [("data 1", id), ("data 2", id)]);
+        for (name, id) in all.chain(sliders.map(|id| ("sliders", id))) {
+            let was = keys(&stage, &effects[name], id);
+            let is = keys(&again, &there[name], id);
+            let same = was.len() == is.len()
+                && (was.iter().zip(&is)).all(|((t, a), (u, b))| {
+                    t == u && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
+                });
+            assert!(same && was.len() > 1, "{name} {id}: {is:?}, not {was:?}");
+        }
+        // With keyframes for some of the key's values alone it is all there as well: they are
+        // those of one property in AE.
+        assert_eq!(aep::missing(&model, &ours, true), None);
+        let mut stage = stage;
+        let (effect, attr) = (effects["data 1"].clone(), param_attr(1007));
+        let view = stage.prim(&effect).unwrap();
+        let first = view.attr(&attr).unwrap().keyframes.values().next().unwrap();
+        let op = bae_model::Op::SetAttr {
+            path: effect.clone(),
+            attr,
+            spec: Some(bae_model::AttrSpec::with_value(first.value.clone())),
+        };
+        let author = bae_model::AuthorId::system();
+        (stage.transact(&author, "No keyframes", |tx| tx.apply(op))).unwrap();
+        let model = export::export(&stage, &Default::default());
+        let ours = aep::encode(&model, &app).unwrap();
+        assert_eq!(aep::missing(&model, &ours, true), None);
     }
 
     /// The font a Basic Text goes to After Effects with has its characters: Chinese
@@ -1959,5 +2100,104 @@ mod tests {
             .map(|c| bae_motion::query::display_name_of(&project.stage, c));
         let names: Vec<_> = names.collect();
         assert!(names.iter().any(|n| n == "Again"), "{names:?}");
+    }
+
+    /// A parameter that cannot be written does not cost the project what BAE does not know of
+    /// the file: the effect stays there as it was, nothing is written anew, and the user hears it.
+    #[test]
+    fn an_effect_that_cannot_be_written_stays_in_the_ae_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let aep = dir.path().join("Roto.aep");
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../crates/bae-interop-ae/tests/aep/roto.aep.gz"
+        );
+        let mut bytes = Vec::new();
+        let mut packed = flate2::read::GzDecoder::new(std::fs::File::open(fixture).unwrap());
+        std::io::Read::read_to_end(&mut packed, &mut bytes).unwrap();
+        std::fs::write(&aep, &bytes).unwrap();
+        let defs = |m: &str| bae_effects::get(m).map(|b| b.registered_def());
+        let (opened, (source, _)) = load_ae(&aep, &defs).unwrap();
+        let (mut project, mut source) = (opened.project, Some(source));
+        let user = bae_model::AuthorId::new("user:test").unwrap();
+        let comp = bae_motion::query::comps(&project.stage)[0].clone();
+        let layer = bae_motion::query::comp_layers(&project.stage, &comp).remove(0);
+        let effects = layer.child("effects").unwrap();
+        let odd = bae_model::Op::SetValue {
+            path: project.stage.children(&effects).remove(0),
+            attr: bae_model::effect::param_attr(15),
+            value: Some(bae_model::Value::String("soft".into())),
+        };
+        project
+            .stage
+            .transact(&user, "test", |tx| tx.apply(odd))
+            .unwrap();
+        let notes = save_ae(&project, &mut source, &aep).unwrap();
+        let [note] = &notes[..] else {
+            panic!("one note: {notes:?}")
+        };
+        assert!(note.contains("Roto › solid"), "{note}");
+        // Nothing of it is lost: the list of definitions, which BAE does not write, is there.
+        let saved = std::fs::read(&aep).unwrap();
+        assert!(saved.windows(4).any(|w| w == b"EfdG"));
+        // Said once.
+        assert!(save_ae(&project, &mut source, &aep).unwrap().is_empty());
+    }
+
+    /// An image sequence in alphabetical order whose folder cannot be read goes into the AE file
+    /// with its first frame, which is said, once; saved again when it can be, it is all there.
+    #[test]
+    fn a_sequence_whose_folder_is_away_is_said_to_be_one_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, frames) = (dir.path().join("Order.aep"), dir.path().join("Frames"));
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../crates/bae-interop-ae/tests/aep/sequences.aep.gz"
+        );
+        let mut bytes = Vec::new();
+        let mut packed = flate2::read::GzDecoder::new(std::fs::File::open(fixture).unwrap());
+        std::io::Read::read_to_end(&mut packed, &mut bytes).unwrap();
+        std::fs::write(&file, &bytes).unwrap();
+        let defs = |m: &str| bae_effects::get(m).map(|b| b.registered_def());
+        let (opened, (source, _)) = load_ae(&file, &defs).unwrap();
+        let (mut project, mut source) = (opened.project, Some(source));
+        // The one in the file, of another folder now.
+        let assets = project.stage.prims_of(&bae_model::PrimType::ASSET);
+        let own = "ae:footage_source";
+        let mut assets = assets.iter();
+        let listed = assets.find(|p| {
+            let prim = project.stage.prim(p);
+            prim.is_some_and(|p| p.value(own).is_some())
+        });
+        let asset = listed.unwrap().clone();
+        let first = frames.join("a.png").to_string_lossy().into_owned();
+        let set = |attr: &str, value| bae_model::Op::SetValue {
+            path: asset.clone(),
+            attr: attr.into(),
+            value,
+        };
+        let moved = [
+            set("file:original", Some(bae_model::Value::String(first))),
+            set(own, None),
+        ];
+        let user = bae_model::AuthorId::new("user:test").unwrap();
+        (project.stage)
+            .transact(&user, "test", |tx| {
+                moved.into_iter().try_for_each(|op| tx.apply(op))
+            })
+            .unwrap();
+        let notes = save_ae(&project, &mut source, &file).unwrap();
+        assert!(
+            matches!(&notes[..], [note] if note.contains("bae-aep-sequences")),
+            "{notes:?}"
+        );
+        assert_eq!(save_ae(&project, &mut source, &file).unwrap(), [""; 0]);
+        std::fs::create_dir(&frames).unwrap();
+        for name in ["a.png", "b.png"] {
+            std::fs::write(frames.join(name), b"").unwrap();
+        }
+        assert_eq!(save_ae(&project, &mut source, &file).unwrap(), [""; 0]);
+        let saved = std::fs::read(&file).unwrap();
+        assert!(saved.windows(5).any(|w| w == b"b.png"));
     }
 }

@@ -3,12 +3,11 @@
 //! reveal filters.
 
 use bae_model::schema;
-use bae_model::{PrimPath, PrimType, Stage, Value};
+use bae_model::{PrimPath, PrimType, Stage};
 use bae_motion::query;
 use bae_ui::tr;
 
 use crate::common::{self, attr_label};
-use crate::session::Reveal;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Node {
@@ -913,10 +912,23 @@ pub(crate) fn effect_nodes(stage: &Stage, layer: &PrimPath) -> Vec<Node> {
             if !v.is_a(&PrimType::EFFECT) {
                 return None;
             }
-            let group = |children| Node::Group {
-                id: format!("{layer}#{e}"),
-                label: crate::effects::shown_name(stage, &e),
-                children,
+            let group = |mut children: Vec<Node>| {
+                // After the parameters, as in AE.
+                let opacity = bae_model::effect::OPACITY_ATTR;
+                children.push(Node::Group {
+                    id: format!("{layer}#{e}#compositing"),
+                    label: tr("Compositing Options").to_owned(),
+                    children: vec![Node::Prop {
+                        path: e.clone(),
+                        attr: opacity.to_owned(),
+                        label: attr_label(v.prim_type(), opacity, false),
+                    }],
+                });
+                Node::Group {
+                    id: format!("{layer}#{e}"),
+                    label: crate::effects::shown_name(stage, &e),
+                    children,
+                }
             };
             // Reuse the exposed port order, including unedited defaults from
             // projects that stored only the graph source.
@@ -1264,208 +1276,6 @@ fn flatten_props(nodes: &[Node], out: &mut Vec<Node>) {
             p @ Node::Prop { .. } => out.push(p.clone()),
         }
     }
-}
-
-/// The masks of `layer`, in order.
-pub(crate) fn masks_of(stage: &Stage, layer: &PrimPath) -> Vec<PrimPath> {
-    layer.child("masks").map_or_else(
-        |_| Vec::new(),
-        |masks| {
-            stage
-                .children(&masks)
-                .into_iter()
-                .filter(|m| stage.prim(m).is_some_and(|v| v.is_a(&PrimType::MASK)))
-                .collect()
-        },
-    )
-}
-
-/// The mask attributes a reveal list asks for (M: Mask Path, F: Mask Feather,
-/// MM: all), as the masks' own attribute names (`*` = all).
-pub(crate) fn revealed_mask_attrs(list: &[String]) -> Vec<&'static str> {
-    list.iter()
-        .filter_map(|a| match a.as_str() {
-            "mask_path" => Some("path"),
-            "mask_feather" => Some("feather"),
-            "masks" => Some("*"),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The properties `reveal` shows of `layer`, one after the other.
-pub(crate) fn revealed(stage: &Stage, layer: &PrimPath, reveal: &Reveal) -> Vec<Node> {
-    let mut all = Vec::new();
-    flatten_props(&revealed_tree(stage, layer, reveal), &mut all);
-    all
-}
-
-/// What `reveal` shows of `layer`: UU keeps every group on the way to a
-/// property, the others only those AE names there ([`named_when_revealed`]).
-pub(crate) fn revealed_tree(stage: &Stage, layer: &PrimPath, reveal: &Reveal) -> Vec<Node> {
-    // Groups the timeline opens itself (E, M, MM, F, LL): no layer property.
-    if let Reveal::Attrs(list) = reveal
-        && list.iter().all(|a| {
-            matches!(
-                a.as_str(),
-                "effects"
-                    | "missing_effects"
-                    | "masks"
-                    | "mask_path"
-                    | "mask_feather"
-                    | "audio:waveform"
-            )
-        })
-    {
-        return Vec::new();
-    }
-    // R on a 3D layer, camera or light: Orientation and X / Y / Z Rotation;
-    // A on a camera or light: Point of Interest (AE keeps it where other
-    // layers keep the anchor point).
-    let kind = query::layer_kind(stage, layer).unwrap_or_default();
-    let aims = matches!(kind.as_str(), "camera" | "light");
-    let three_d = aims || common::is_3d(stage, layer);
-    let shown_by = |a: &str, attr: &str| match a {
-        "transform:position" => bae_motion::dimensions::COMPONENTS.contains(&attr),
-        "transform:rotation" if three_d => matches!(
-            attr,
-            "transform:orientation" | "transform:rotation_x" | "transform:rotation_y"
-        ),
-        "transform:anchor_point" if aims => attr == "transform:point_of_interest",
-        _ => false,
-    };
-    let shows = |path: &PrimPath, attr: &str| {
-        let spec = || query::attr_spec(stage, path, attr);
-        match reveal {
-            Reveal::Keyframed => spec().is_some_and(|s| s.is_animated()),
-            Reveal::Animated => spec().is_some_and(|s| s.is_animated() || s.expression.is_some()),
-            Reveal::Modified => is_modified(stage, layer, path, attr),
-            Reveal::Props(list) => list.iter().any(|(p, a)| p == path && a == attr),
-            Reveal::Attrs(list) => {
-                path == layer && list.iter().any(|a| a == attr || shown_by(a, attr))
-            }
-        }
-    };
-    let mut out = Vec::new();
-    keep_shown(
-        layer_tree(stage, layer),
-        &shows,
-        &|id| *reveal == Reveal::Modified || named_when_revealed(layer, id),
-        &mut out,
-    );
-    out
-}
-
-/// UU: keyframes, an expression, or another value than it starts with (AE).
-fn is_modified(stage: &Stage, layer: &PrimPath, path: &PrimPath, attr: &str) -> bool {
-    let Some(spec) = query::attr_spec(stage, path, attr) else {
-        return false;
-    };
-    if spec.is_animated() || spec.expression.is_some() {
-        return true;
-    }
-    spec.value.as_ref().is_some_and(|value| {
-        starting_value(stage, layer, path, attr).is_none_or(|start| !same_value(value, &start))
-    })
-}
-
-/// What a new layer, mask, shape or effect has there.
-fn starting_value(stage: &Stage, layer: &PrimPath, path: &PrimPath, attr: &str) -> Option<Value> {
-    let view = stage.prim(path)?;
-    if let Some(id) = bae_model::effect::param_id(attr) {
-        if let Some(layout) = bae_model::effect::image_graph::Layout::of(&view) {
-            return bae_motion::effect::instance_default(stage, layer, &layout.field(id)?.param);
-        }
-        let name = query::static_value(&view, "match_name")?;
-        let def = crate::effects::definition(name.as_str()?)?;
-        return bae_motion::effect::instance_default(stage, layer, def.param(id)?);
-    }
-    let kind = query::layer_kind(stage, layer).unwrap_or_default();
-    // (Where a camera or a light starts depends on more than its comp.)
-    if path == layer && !matches!(kind.as_str(), "camera" | "light") {
-        let middle = |[w, h]: [f64; 2]| Value::Vec3([w / 2.0, h / 2.0, 0.0]);
-        match attr {
-            "transform:position" => {
-                let comp = query::comp_info(stage, &query::owning_comp(stage, layer)?)?;
-                return Some(middle([f64::from(comp.width), f64::from(comp.height)]));
-            }
-            "transform:anchor_point" if !matches!(kind.as_str(), "null" | "shape" | "text") => {
-                let source = view.value("source")?.as_prim_ref()?.clone();
-                let (size, _) = bae_motion::layer::source_size_and_duration(stage, &source)?;
-                return Some(middle(size));
-            }
-            "transform:opacity" if kind == "null" => return Some(Value::Float(0.0)),
-            _ => {}
-        }
-    }
-    schema::attr_def(view.prim_type()?, attr)?
-        .default
-        .to_value()
-}
-
-/// The same but for what is lost in calculating.
-fn same_value(a: &Value, b: &Value) -> bool {
-    let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
-    match (a, b) {
-        (Value::Float(a), Value::Float(b)) => near(&[*a], &[*b]),
-        (Value::Vec2(a), Value::Vec2(b)) => near(a, b),
-        (Value::Vec3(a), Value::Vec3(b)) => near(a, b),
-        (Value::Color(a), Value::Color(b)) => near(a, b),
-        _ => a == b,
-    }
-}
-
-/// `nodes` without the properties not in `shows` and the groups left empty;
-/// what is in a group not `named` takes its place.
-fn keep_shown(
-    nodes: Vec<Node>,
-    shows: &dyn Fn(&PrimPath, &str) -> bool,
-    named: &dyn Fn(&str) -> bool,
-    out: &mut Vec<Node>,
-) {
-    for node in nodes {
-        match node {
-            Node::Group {
-                id,
-                label,
-                children,
-            } if named(&id) => {
-                let mut kept = Vec::new();
-                keep_shown(children, shows, named, &mut kept);
-                if !kept.is_empty() {
-                    out.push(Node::Group {
-                        id,
-                        label,
-                        children: kept,
-                    });
-                }
-            }
-            Node::Group { children, .. } => keep_shown(children, shows, named, out),
-            Node::Prop {
-                ref path, ref attr, ..
-            } if shows(path, attr) => out.push(node),
-            Node::Prop { .. } => {}
-        }
-    }
-}
-
-/// The groups that keep their row above the properties U lists (AE 26.2): each
-/// mask and effect, a text selector, the transform of a shape group, a light's
-/// options. Masks, Effects, Transform, a shape or an animator have none: what
-/// they hold is listed under the layer itself.
-fn named_when_revealed(layer: &PrimPath, id: &str) -> bool {
-    let Some((owner, rest)) = id.split_once('#') else {
-        // A motion tracker and its points.
-        return true;
-    };
-    if owner != layer.as_str() {
-        return rest != "animator";
-    }
-    let inside = |folder: &str| rest.starts_with(&format!("{layer}/{folder}/"));
-    rest == "light_options"
-        || inside("masks")
-        || inside("effects")
-        || rest.starts_with('/') && rest.ends_with("#transform")
 }
 
 /// A data layer's Data group: Number of Rows (CSV / TSV), then Outline with

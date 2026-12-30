@@ -231,7 +231,9 @@ impl<'a> Index<'a> {
         let source = source.map(|s| pair(size(s)));
         let own = source.filter(|_| !super::effects_in_comp_space(layer));
         Ok([
-            source.unwrap_or([1.; 3]),
+            source
+                .filter(|_| !self.shows_model(layer))
+                .unwrap_or([1.; 3]),
             match own {
                 Some(s) => s,
                 None => pair(size(comp)),

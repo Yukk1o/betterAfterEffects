@@ -140,6 +140,7 @@ fn tick() -> Next {
     if NEW.swap(false, Ordering::Relaxed) {
         let now = NOW.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(now) = now {
+            aegp::in_chinese(now.chinese);
             aegp::now(now.active_comp, now.stamp);
         }
     }

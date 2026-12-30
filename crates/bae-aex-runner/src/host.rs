@@ -1062,6 +1062,7 @@ impl Call {
                 others: Vec::new(),
                 layer_ids: Vec::new(),
                 apart: Vec::new(),
+                all: None,
                 input_asked: None,
                 asks_whole: false,
                 wanted: Vec::new(),
@@ -1342,6 +1343,8 @@ pub(crate) struct FrameCall {
     pub(crate) layer_ids: Vec<(usize, u32)>,
     /// [`FrameContext::apart`], by where the parameter is among the effect's.
     apart: Vec<usize>,
+    /// See [`FrameContext::all`].
+    all: Option<[i32; 4]>,
     /// What of the input the plug-in checked out (SMART_PRE_RENDER).
     input_asked: Option<ae::PF_LRect>,
     /// It asked for its layer with `preserve_rgb_of_zero_alpha`
@@ -1742,6 +1745,9 @@ impl FrameCall {
         if id == self.when.layer.id {
             return Some((&raw mut self.when).cast());
         }
+        if (self.slot(id)).is_some_and(|s| s.when.layer.kind == LayerKind::Sound) {
+            self.want_layers(LayerDetail::Facts);
+        }
         self.slot(id).map(|s| (&raw const s.when).cast_mut().cast())
     }
 
@@ -2077,6 +2083,20 @@ impl FrameCall {
     /// made it larger). A shape or text is as large as its comp, whatever reaches out.
     fn whole_rect(&self) -> ae::PF_LRect {
         self.whole_of(&self.input)
+    }
+
+    /// All that there is of the input. A part of it that differs from frame to frame would
+    /// move what a plug-in lays out from the corner of the whole (S_WipeDots).
+    fn all_of_input(&self) -> ae::PF_LRect {
+        let got = world_rect(&self.input);
+        let all = self.all.map(|[left, top, right, bottom]| ae::PF_LRect {
+            left,
+            top,
+            right,
+            bottom,
+        });
+        all.filter(|all| same_rect(&intersect(got, *all), &got))
+            .unwrap_or(got)
     }
 
     /// How large the layer is, at full resolution.
@@ -2838,7 +2858,10 @@ unsafe extern "C" fn checkout_layer(
     *result = unsafe { std::mem::zeroed() };
     // What it asked for of the layer (AE), the picture it gets.
     result.result_rect = asked;
-    result.max_result_rect = bounds;
+    result.max_result_rect = match checkout {
+        Checkout::Input => frame.all_of_input(),
+        _ => bounds,
+    };
     // (Nothing: 0/0, as the picture there is not.)
     result.par = match checkout {
         Checkout::Input | Checkout::Missing => frame.input.pix_aspect_ratio,
@@ -6276,6 +6299,7 @@ impl Module {
                 asks_whole: false,
                 wanted: Vec::new(),
                 apart: context.apart.iter().map(|i| *i as usize).collect(),
+                all: context.all,
                 asked_values: std::sync::Mutex::default(),
                 masks_move: context.masks_move,
                 moments: (context.moments.iter())
@@ -6374,9 +6398,13 @@ impl Module {
             let part = |degrees: f64| (degrees / 360.0 * 65536.0).round() as ae::PF_Fixed;
             (in_data.shutter_angle, in_data.shutter_phase) = (part(angle), part(phase));
         }
-        // Where the layer's corner is in an input that effects before made larger.
-        in_data.pre_effect_source_origin_x = (-input.origin_x).max(0);
-        in_data.pre_effect_source_origin_y = (-input.origin_y).max(0);
+        // Where the layer's corner is in an input that effects before made larger. SmartFX
+        // have that from the rectangles: AE 26.2.1 says 0, 0 to them after a Motion Tile too,
+        // and one that got both laid its dots out from another place (S_WipeDots).
+        if !self.smart() {
+            in_data.pre_effect_source_origin_x = (-input.origin_x).max(0);
+            in_data.pre_effect_source_origin_y = (-input.origin_y).max(0);
+        }
         in_data
     }
 
@@ -7322,9 +7350,133 @@ pub(crate) fn to_platform_text(text: &str) -> Vec<u8> {
 /// As much of `text` in the platform's encoding as goes into `room` bytes with its NUL: no part
 /// of a character.
 pub(crate) fn platform_text_in(text: &str, room: usize) -> Vec<u8> {
+    text_in(text, room, to_platform_text)
+}
+
+/// [`platform_text_in`] in what AE's Chinese version writes effects' names in: GB 2312 (AE
+/// 26.2.1 on macOS, asked with a plug-in of our own: all 358 names that are not ASCII are, few
+/// are UTF-8), which is part of code page 936. All of AE's 299 names can be written in it;
+/// `None` for a text that cannot (a plug-in's with a trade mark, say).
+pub(crate) fn chinese_text_in(text: &str, room: usize) -> Option<Vec<u8>> {
+    chinese(text)?;
+    Some(text_in(text, room, |text| {
+        chinese(text).unwrap_or_default()
+    }))
+}
+
+/// The name (`which` 1) or category (2) of the effect `names` for a plug-in that reads AE's
+/// Chinese version. Never with a question mark: a name with a letter that cannot be written is the
+/// match name instead, as a whole; a category, and a match name that cannot be written either, is
+/// what it has of ASCII (the match name would be a category of its own for each effect).
+pub(crate) fn chinese_name(names: &[String; 3], which: usize, room: usize) -> Vec<u8> {
+    let match_name = (which == 1).then_some(&names[0]);
+    let mut whole = std::iter::once(&names[which]).chain(match_name);
+    let written = whole.find_map(|name| chinese_text_in(name, room));
+    written.unwrap_or_else(|| {
+        let ascii = |c: &char| c.is_ascii() && *c != '?';
+        let plain: String = names[which].chars().filter(ascii).collect();
+        text_in(plain.trim(), room, |text| text.as_bytes().to_vec())
+    })
+}
+
+#[cfg(windows)]
+fn chinese(text: &str) -> Option<Vec<u8>> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn WideCharToMultiByte(
+            code_page: u32,
+            flags: u32,
+            wide: *const u16,
+            wide_len: i32,
+            text: *mut u8,
+            len: i32,
+            default: *const u8,
+            used_default: *mut i32,
+        ) -> i32;
+    }
+    const SIMPLIFIED: u32 = 936;
+    /// No letter that only looks alike.
+    const NO_BEST_FIT: u32 = 0x400;
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let (mut out, mut lost) = (vec![0u8; wide.len() * 2], 0);
+    // SAFETY: as many units and bytes as is said; no default letter, and an out value.
+    let used = unsafe {
+        WideCharToMultiByte(
+            SIMPLIFIED,
+            NO_BEST_FIT,
+            wide.as_ptr(),
+            wide.len() as i32,
+            out.as_mut_ptr(),
+            out.len() as i32,
+            std::ptr::null(),
+            &mut lost,
+        )
+    };
+    out.truncate(usize::try_from(used).ok()?);
+    (lost == 0 && (used > 0 || text.is_empty())).then_some(out)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn chinese(text: &str) -> Option<Vec<u8>> {
+    text.is_ascii().then(|| text.as_bytes().to_vec())
+}
+
+#[cfg(target_os = "macos")]
+fn chinese(text: &str) -> Option<Vec<u8>> {
+    #[repr(C)]
+    struct Range {
+        location: isize,
+        length: isize,
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithBytes(
+            allocator: *const c_void,
+            bytes: *const u8,
+            length: isize,
+            encoding: u32,
+            external: u8,
+        ) -> *const c_void;
+        fn CFStringGetBytes(
+            text: *const c_void,
+            range: Range,
+            encoding: u32,
+            instead: u8,
+            external: u8,
+            out: *mut u8,
+            room: isize,
+            used: *mut isize,
+        ) -> isize;
+        fn CFStringGetLength(text: *const c_void) -> isize;
+        fn CFRelease(what: *const c_void);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    /// Apple's own: GB 2312 and a few letters. FX Console reads the names as this.
+    const SIMPLIFIED: u32 = 25;
+    let (mut out, mut used) = (vec![0; text.len() * 2], 0);
+    // SAFETY: a string of these bytes, asked for as many as `out` has room for, let go. With no
+    // letter to put instead it stops at the first that cannot be written.
+    let whole = unsafe {
+        let length = text.len() as isize;
+        let made = CFStringCreateWithBytes(std::ptr::null(), text.as_ptr(), length, UTF8, 0);
+        if made.is_null() {
+            return None;
+        }
+        let (length, room) = (CFStringGetLength(made), out.len() as isize);
+        let location = 0;
+        let (all, at) = (Range { location, length }, out.as_mut_ptr());
+        let written = CFStringGetBytes(made, all, SIMPLIFIED, 0, 0, at, room, &mut used);
+        CFRelease(made);
+        written == length
+    };
+    out.truncate(usize::try_from(used).ok()?);
+    whole.then_some(out)
+}
+
+fn text_in(text: &str, room: usize, encode: fn(&str) -> Vec<u8>) -> Vec<u8> {
     let mut bytes = Vec::new();
     for c in text.chars() {
-        let c = to_platform_text(c.encode_utf8(&mut [0; 4]));
+        let c = encode(c.encode_utf8(&mut [0; 4]));
         if bytes.len() + c.len() >= room {
             break;
         }
@@ -8115,6 +8267,82 @@ pub(crate) mod tests {
         assert_eq!(told(None), [0, 0]);
         assert_eq!(told(Some([180.0, -90.0])), [32768, -16384]);
         assert_eq!(told(Some([720.0, 360.0])), [131072, 65536]);
+        module.forget(instance);
+    }
+
+    /// What [`takes_a_part`] was told: what it gets of what it asked for, all there is, and
+    /// where the layer's corner is in that.
+    static PART: std::sync::Mutex<([i32; 4], [i32; 4], [i32; 2])> =
+        std::sync::Mutex::new(([0; 4], [0; 4], [0; 2]));
+
+    /// A SmartFX effect that asks for more of its input than there is.
+    unsafe extern "C" fn takes_a_part(
+        cmd: ae::PF_Cmd,
+        in_data: *mut ae::PF_InData,
+        out_data: *mut ae::PF_OutData,
+        _: ae::PF_ParamList,
+        _: *mut ae::PF_LayerDef,
+        extra: *mut c_void,
+    ) -> ae::PF_Err {
+        // SAFETY: the host's structs of each command.
+        unsafe {
+            let (i, o) = (&*in_data, &mut *out_data);
+            if cmd as u32 == ae::PF_Cmd_GLOBAL_SETUP as u32 {
+                o.out_flags2 = ae::PF_OutFlag2_SUPPORTS_SMART_RENDER as _;
+            }
+            if cmd as u32 == ae::PF_Cmd_SMART_PRE_RENDER as u32 {
+                let x = &*extra.cast::<ae::PF_PreRenderExtra>();
+                let (mut got, mut ask) = (std::mem::zeroed(), (*x.input).output_request);
+                ask.rect = ae::PF_LRect {
+                    left: -90,
+                    top: -90,
+                    right: 90,
+                    bottom: 90,
+                };
+                let (t, step, scale) = (i.current_time, i.time_step, i.time_scale);
+                let checkout = (*x.cb).checkout_layer.unwrap();
+                checkout(i.effect_ref, 0, 0, &ask, t, step, scale, &mut got);
+                (*x.output).result_rect = got.result_rect;
+                (*x.output).max_result_rect = got.max_result_rect;
+                let sides = |r: ae::PF_LRect| [r.left, r.top, r.right, r.bottom];
+                let corner = [i.pre_effect_source_origin_x, i.pre_effect_source_origin_y];
+                *PART.lock().unwrap() =
+                    (sides(got.result_rect), sides(got.max_result_rect), corner);
+            }
+        }
+        0
+    }
+
+    /// Of tiles around the comp a frame has only what shows, another part when the picture is
+    /// moved on: S_WipeDots lays its dots out from the corner of all of it.
+    #[test]
+    fn an_effect_is_told_how_large_all_of_its_input_is() {
+        let module = super::dialog::tests::set_up("Takes a part", takes_a_part);
+        let when = still_frame();
+        let kept = bae_aex_host::ipc::Kept::default();
+        let mut instance = module.instance(1, &when, [4, 2], &kept).unwrap();
+        let part = Rect {
+            left: -2,
+            top: -1,
+            right: 6,
+            bottom: 3,
+        };
+        let mut told = |all| {
+            let context = FrameContext {
+                all,
+                ..Default::default()
+            };
+            let eight = Depth::Eight;
+            let asked = module.bounds(&mut instance, &when, &[], part, None, eight, &[], &context);
+            asked.unwrap();
+            *PART.lock().unwrap()
+        };
+        let part = [-2, -1, 6, 3];
+        assert_eq!(told(None), (part, part, [0, 0]));
+        let all = [-18, -9, 22, 11];
+        assert_eq!(told(Some(all)), (part, all, [0, 0]));
+        // Never less than what it gets.
+        assert_eq!(told(Some([0, 0, 4, 2])), (part, part, [0, 0]));
         module.forget(instance);
     }
 
@@ -10886,11 +11114,37 @@ pub(crate) mod tests {
     fn text_that_is_too_long_ends_with_a_whole_character() {
         assert_eq!(platform_text_in("Glow", 5), b"Glow\0");
         assert_eq!(platform_text_in("Glow", 4), b"Glo\0");
+        // (模糊 as AE's Chinese version has it.)
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let said = |text, room| chinese_text_in(text, room).unwrap();
+            assert_eq!(said("CC \u{6a21}\u{7cca}", 48), b"CC \xc4\xa3\xba\xfd\0");
+            assert_eq!(said("\u{6a21}\u{7cca}", 4), b"\xc4\xa3\0");
+            // (Never with a question mark.)
+            assert_eq!(chinese_text_in("Gl\u{f6}w", 48), None);
+        }
         let name = "é".repeat(20);
         let said = platform_text_in(&name, 32);
         let kept = from_platform_text(&said[..said.len() - 1]);
         assert!(said.len() <= 32 && kept.len() >= 2 * 10, "{kept}");
         assert!(name.starts_with(&kept));
+    }
+
+    /// What a plug-in is told for names that cannot be written in Chinese: something whole.
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn names_that_cannot_be_written_have_no_question_mark() {
+        let names = |of: [&str; 3]| of.map(str::to_owned);
+        let said = |of, which| chinese_name(&names(of), which, 48);
+        let blur = ["ADBE Blur", "\u{6a21}\u{7cca}", "\u{6a21}\u{7cca}"];
+        assert_eq!(said(blur, 1), b"\xc4\xa3\xba\xfd\0");
+        assert_eq!(said(blur, 2), b"\xc4\xa3\xba\xfd\0");
+        let glow = ["MKR Glow", "Gl\u{f6}w\u{2122}", "M\u{f6}ker FX"];
+        assert_eq!(said(glow, 1), b"MKR Glow\0");
+        assert_eq!(said(glow, 2), b"Mker FX\0");
+        let none = ["MKR Gl\u{f6}w", "Gl\u{f6}w 2", ""];
+        assert_eq!(said(none, 1), b"Glw 2\0");
+        assert_eq!(said(none, 2), b"\0");
     }
 
     /// A handle of nothing has no address, and grows and goes like others.

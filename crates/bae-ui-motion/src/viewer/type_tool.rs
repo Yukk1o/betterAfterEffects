@@ -363,20 +363,8 @@ impl Editing {
                     .to_comp
                     .transform_point3(DVec3::new(corner[0], corner[1], 0.0));
                 let folder = query::layers_folder(&self.comp);
-                // AE names a text layer after its text.
-                let name = self
-                    .buffer
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                let name = if name.is_empty() {
-                    // AE keeps a new text layer even without text.
-                    bae_motion::names::localized("<empty text layer>").to_owned()
-                } else {
-                    name
-                };
+                // AE names a text layer after its text, and keeps one without any.
+                let name = bae_motion::text::layer_name(stage, &self.comp, None, &self.buffer);
                 let index = {
                     let s = session.lock();
                     let layers = query::comp_layers(stage, &self.comp);

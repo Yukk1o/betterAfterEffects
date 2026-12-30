@@ -33,12 +33,8 @@ const SILENT_FOR: Duration = Duration::from_secs(10 * 60);
 const NOWHERE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
 fn curl(url: &str) -> Command {
-    let mut command = if cfg!(windows) {
-        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        Command::new(Path::new(&system).join(r"System32\curl.exe"))
-    } else {
-        Command::new("/usr/bin/curl")
-    };
+    let program = bae_platform::curl::program();
+    let mut command = Command::new(&program);
     // (The tests' pages are on this computer.)
     let only = match url.starts_with("http://127.0.0.1:") {
         true => "=http,https",
@@ -51,6 +47,9 @@ fn curl(url: &str) -> Command {
         .args(["--user-agent", "BAE-update", "--connect-timeout", connects])
         .args(["--speed-limit", "1", "--speed-time", silent])
         .stdin(Stdio::null());
+    if let Some(option) = bae_platform::curl::without_answer(&program) {
+        command.arg(format!("--{option}"));
+    }
     if let Some(proxy) = system_proxy() {
         command.args(["--proxy", &proxy]);
     }
@@ -123,7 +122,7 @@ fn proxy_of_mac(said: &str) -> Option<String> {
 
 /// What curl's exit code and its words mean.
 fn failed(code: Option<i32>, said: &[u8]) -> Problem {
-    let said = String::from_utf8_lossy(said);
+    let said = bae_platform::curl::words(said);
     let why = said.trim().strip_prefix("curl: ").unwrap_or(said.trim());
     // (The code is 22, or over HTTP/2 also 56, as where the connection broke. The words are the
     // same: "The requested URL returned error: 404".)
@@ -233,11 +232,12 @@ enum Says {
 
 /// One answer to [`latest`].
 fn says(url: &str) -> Result<Says, Problem> {
-    let answer = curl(url)
+    let mut command = curl(url);
+    command
         .args(["--write-out", "\n%{redirect_url}", "--max-time", "60"])
         .args(["--max-filesize", "65536"])
-        .arg(url)
-        .output()
+        .arg(url);
+    let answer = bae_platform::curl::answer(&mut command)
         .map_err(|e| Problem::NoConnection(e.to_string()))?;
     if !answer.status.success() {
         return Err(match failed(answer.status.code(), &answer.stderr) {
@@ -260,12 +260,13 @@ fn says(url: &str) -> Result<Says, Problem> {
 /// Where `url` leads in the end. That is how GitHub says which release is the newest, and what a
 /// repository is called now. [`Problem::NoPackage`]: there is nothing.
 pub fn leads_to(url: &str) -> Result<String, Problem> {
-    let answer = curl(url)
+    let mut command = curl(url);
+    command
         .args(["--head", "--location", "--max-redirs", "10"])
         .args(["--output", NOWHERE, "--max-time", "60"])
         .args(["--write-out", "%{url_effective}"])
-        .arg(url)
-        .output()
+        .arg(url);
+    let answer = bae_platform::curl::answer(&mut command)
         .map_err(|e| Problem::NoConnection(e.to_string()))?;
     match answer.status.success() {
         true => Ok(String::from_utf8_lossy(&answer.stdout).trim().to_owned()),
@@ -273,13 +274,27 @@ pub fn leads_to(url: &str) -> Result<String, Problem> {
     }
 }
 
+/// Whether `url` itself says that there is nothing (404). Somewhere else it may lead to is not asked,
+/// as from there may come no answer for long: GitHub sends on to another of its hosts for a file
+/// that is there. Whatever else is said is no, and so is no answer within seconds.
+pub fn is_missing(url: &str) -> bool {
+    let answer = curl(url)
+        .args(["--head", "--output", NOWHERE])
+        .args(["--connect-timeout", QUICK[0], "--max-time", QUICK[1]])
+        .args(["--write-out", "%{http_code}"])
+        .arg(url)
+        .output();
+    answer.is_ok_and(|answer| answer.stdout == b"404")
+}
+
 /// The file at `url` as text, of at most `limit` bytes. For something small: it has a minute.
 pub fn text(url: &str, limit: u64) -> Result<String, Problem> {
-    let answer = curl(url)
+    let mut command = curl(url);
+    command
         .args(["--location", "--max-time", "60"])
         .args(["--max-filesize", &limit.to_string()])
-        .arg(url)
-        .output()
+        .arg(url);
+    let answer = bae_platform::curl::answer(&mut command)
         .map_err(|e| Problem::NoConnection(e.to_string()))?;
     match answer.status.success() {
         true => String::from_utf8(answer.stdout).map_err(|_| Problem::NotSigned),
@@ -409,6 +424,15 @@ fn bring(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// For a page on the net, on a computer whose way there is not as it should be: what the updater is
+    /// told (`BAE_ASK=https://github.com/…/releases`).
+    #[test]
+    #[ignore = "asks the net"]
+    fn a_page_on_the_net() {
+        let releases = std::env::var("BAE_ASK").unwrap();
+        println!("SAID {:?}", latest(&releases));
+    }
 
     #[test]
     fn a_file_that_is_not_there_is_an_answer() {

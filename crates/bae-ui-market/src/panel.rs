@@ -4,14 +4,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bae_market::Installed;
-use bae_market::catalog::Remote;
+use bae_market::catalog::{Kind, Remote};
+use bae_market::{Installed, Listing};
 use bae_plugin::manifest::MARKET_CATEGORIES;
 use bae_ui::files::{OpenRequest, SharedFilePicker};
 use bae_ui::i18n::{Lang, lang};
 use bae_ui::icons::{self, Icon};
 use bae_ui::theme::{self, color};
-use bae_ui::{Accessible as _, Panel, PanelContext, dialog, tr, widgets};
+use bae_ui::{Accessible as _, Invocation, Panel, PanelContext, dialog, tr, widgets};
 use egui::{Align, Color32, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use crate::service::{Picture, SMALL, Service};
@@ -21,11 +21,35 @@ const BAR_H: f32 = 44.0;
 const ENTRY_H: f32 = 26.0;
 pub(crate) const PAD: f32 = 18.0;
 
+/// All plug-ins, those of a kind, or of those the ones in a category.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Shelf {
+    pub kind: Option<Kind>,
+    pub category: Option<&'static str>,
+}
+
+impl Shelf {
+    pub fn has(&self, listing: &Listing) -> bool {
+        (self.kind.is_none_or(|kind| listing.kind == kind))
+            && (self
+                .category
+                .is_none_or(|category| listing.category == category))
+    }
+}
+
+/// The kinds, as they are listed on the left.
+const KINDS: &[(Kind, &str)] = &[
+    (Kind::Effect, "Effects"),
+    (Kind::Preset, "Animation Presets"),
+    (Kind::Script, "Script Tools"),
+    (Kind::Template, "Project Templates"),
+];
+
 /// What the right side shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
-    /// Every category, or one.
-    Found(Option<&'static str>),
+    /// Those on a shelf.
+    Found(Shelf),
     Installed,
     /// One plug-in, by its id.
     One(String),
@@ -38,8 +62,10 @@ pub(crate) struct MarketPanel {
     pub(crate) search: String,
     /// The plug-in whose removal is being asked about.
     pub(crate) removing: Option<String>,
-    /// The template a new project is to begin from.
-    pub(crate) begin: Option<std::path::PathBuf>,
+    /// What was clicked: it is done after everything was drawn.
+    pub(crate) wanted: Vec<Invocation>,
+    /// A layer is selected that something can be put onto.
+    pub(crate) has_layers: bool,
     /// By what is in them, and whether it is the small one.
     textures: HashMap<(String, bool), egui::TextureHandle>,
 }
@@ -49,14 +75,15 @@ impl MarketPanel {
         let installed = state.and_then(|s| s["installed"].as_bool()) == Some(true);
         let page = match installed {
             true => Page::Installed,
-            false => Page::Found(None),
+            false => Page::Found(Shelf::default()),
         };
         Self {
             before: page.clone(),
             page,
             search: String::new(),
             removing: None,
-            begin: None,
+            wanted: Vec::new(),
+            has_layers: false,
             textures: HashMap::new(),
         }
     }
@@ -133,12 +160,17 @@ pub(crate) fn category_title(category: &str) -> &'static str {
         "text" => "Text",
         "motion" => "Motion",
         "template" => "Project Templates",
-        "workflow" => "Tools and Scripts",
+        "workflow" => "Script Tools",
         _ => "Other",
     }
 }
 
 impl Panel for MarketPanel {
+    fn search(&mut self, text: &str) {
+        self.search = text.to_owned();
+        self.page = Page::Found(Shelf::default());
+    }
+
     fn ui(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         let Some(service) = cx.resources.get::<Arc<Service>>().cloned() else {
             return;
@@ -150,6 +182,9 @@ impl Panel for MarketPanel {
         if std::mem::take(&mut service.state().show_installed) {
             self.page = Page::Installed;
         }
+        // (Each frame: a click in the Timeline is no event here.)
+        let view = cx.resources.get::<Arc<dyn bae_script::ScriptView>>();
+        self.has_layers = view.is_some_and(|view| !view.selection().layers.is_empty());
         let whole = ui.available_rect_before_wrap();
         let side = Rect::from_min_size(whole.min, vec2(SIDE_W, whole.height()));
         let right = Rect::from_min_max(pos2(side.right() + 1.0, whole.top()), whole.max);
@@ -176,15 +211,14 @@ impl Panel for MarketPanel {
         let mut page = ui.new_child(UiBuilder::new().max_rect(page));
         page.set_clip_rect(page.max_rect().intersect(ui.clip_rect()));
         match self.page.clone() {
-            Page::Found(category) => self.cards_ui(&mut page, &service, category),
+            Page::Found(shelf) => self.cards_ui(&mut page, &service, shelf),
             Page::Installed => self.installed_ui(&mut page, &service),
             Page::One(id) => self.details_ui(&mut page, &service, &id),
         }
         ui.allocate_rect(whole, Sense::hover());
         crate::ask::ui(ui.ctx(), &service);
-        if let Some(template) = self.begin.take() {
-            let params = serde_json::json!({ "template": template });
-            cx.invoke_with(bae_ui::action::ids::NEW_PROJECT, params);
+        for Invocation { id, params } in self.wanted.drain(..) {
+            cx.invoke_with(&id, params);
         }
     }
 
@@ -206,20 +240,26 @@ impl MarketPanel {
     fn side_ui(&mut self, ui: &mut Ui, service: &Arc<Service>) {
         let (updates, there) = {
             let state = service.state();
-            let of = |c: &str| {
-                let all = state.catalog.iter().flat_map(|k| &k.plugins);
-                all.filter(|p| p.category == c && p.newest().is_some())
-                    .count()
+            let all = state.catalog.iter().flat_map(|k| &k.plugins);
+            let all: Vec<_> = all.filter(|p| p.newest().is_some()).collect();
+            let on = |kind, category| {
+                let shelf = Shelf {
+                    kind: Some(kind),
+                    category,
+                };
+                (shelf, all.iter().filter(|p| shelf.has(p)).count())
             };
-            let there: Vec<_> = (MARKET_CATEGORIES.iter())
-                .map(|c| (*c, of(c)))
-                .filter(|(_, n)| *n > 0)
-                .collect();
+            let kinds = KINDS.iter().map(|(kind, title)| {
+                let categories = MARKET_CATEGORIES.iter().map(|c| on(*kind, Some(*c)));
+                let categories = categories.filter(|(_, n)| *n > 0);
+                (*title, on(*kind, None), categories.collect::<Vec<_>>())
+            });
+            let there: Vec<_> = kinds.filter(|(_, (_, n), _)| *n > 0).collect();
             (state.updates.len(), there)
         };
         ui.spacing_mut().item_spacing.y = 1.0;
         ui.add_space(10.0);
-        let all = there.iter().map(|(_, n)| n).sum::<usize>();
+        let all = there.iter().map(|(_, (_, n), _)| n).sum::<usize>();
         let shown = match &self.page {
             Page::One(_) => self.before.clone(),
             page => page.clone(),
@@ -234,19 +274,27 @@ impl MarketPanel {
             ui,
             tr("All Plug-ins"),
             Some((all, false)),
-            Page::Found(None),
+            Page::Found(Shelf::default()),
         );
         let marked = (updates > 0).then_some((updates, true));
         entry(ui, tr("Installed"), marked, Page::Installed);
         ui.add_space(12.0);
-        side_heading(ui, tr("Categories"));
-        for (category, n) in there {
-            entry(
-                ui,
-                tr(category_title(category)),
-                Some((n, false)),
-                Page::Found(Some(category)),
-            );
+        side_heading(ui, tr("Kinds"));
+        let open = match &shown {
+            Page::Found(shelf) => shelf.kind,
+            _ => None,
+        };
+        for (title, (shelf, n), categories) in there {
+            entry(ui, tr(title), Some((n, false)), Page::Found(shelf));
+            // (What is in one that is open, if that is of more than one sort.)
+            if shelf.kind != open || categories.len() < 2 {
+                continue;
+            }
+            for (shelf, n) in categories {
+                let title = shelf.category.map_or("", category_title);
+                let title = format!("    {}", tr(title));
+                entry(ui, &title, Some((n, false)), Page::Found(shelf));
+            }
         }
         if let Some(page) = go {
             self.page = page;
@@ -267,7 +315,7 @@ impl MarketPanel {
         widgets::search_field(&mut ui, &mut self.search, width);
         // Whoever types looks for something, whatever is shown.
         if self.search != before && !matches!(self.page, Page::Found(_)) {
-            self.page = Page::Found(None);
+            self.page = Page::Found(Shelf::default());
         }
         let button = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             dialog::pill(ui, tr("Install from File..."), false, true).clicked()
@@ -290,7 +338,7 @@ fn side_heading(ui: &mut Ui, text: &str) {
 /// A line of the left side. `count`: how many, and whether they want something of the user.
 fn side_entry(ui: &mut Ui, text: &str, count: Option<(usize, bool)>, on: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ENTRY_H), Sense::click());
-    let resp = resp.labeled(egui::WidgetType::Button, text);
+    let resp = resp.labeled(egui::WidgetType::Button, text.trim_start());
     let p = ui.painter();
     let inner = rect.shrink2(vec2(6.0, 0.0));
     let fill = match (on, resp.hovered()) {

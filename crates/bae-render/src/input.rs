@@ -317,6 +317,32 @@ impl RenderComp {
             }
         }
     }
+
+    /// The layers in the picture that lack styles ([`RenderLayer::styles_lack`]), as a frame says
+    /// it; the window is told as well ([`crate::effect::styles_lacked`]).
+    pub(crate) fn lacking_styles(&self) -> Vec<crate::effect::EffectFailure> {
+        fn look(comp: &RenderComp, out: &mut Vec<crate::effect::EffectFailure>) {
+            for layer in comp.layers.iter().filter(|l| l.active && l.visible) {
+                if layer.styles_lack {
+                    out.push(crate::effect::EffectFailure {
+                        effect: layer.path.as_str().to_owned(),
+                        message: crate::error::STYLES_NEED_A_CARD.to_owned(),
+                    });
+                }
+                if let LayerContent::Comp(nested) = &layer.content {
+                    look(nested, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if bae_gpu::software_card::is_old() {
+            look(self, &mut out);
+            if !out.is_empty() {
+                crate::effect::STYLES_LACK.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        out
+    }
 }
 
 /// A prim a rendered frame depends on, and the time it was sampled at.
@@ -415,6 +441,9 @@ pub struct RenderLayer {
     /// depends only on the switches that could make it show
     /// ([`Dependency::INACTIVE`]), not on its content.
     pub inert: bool,
+    /// A layer that is only heard: whatever it says, no picture changes but that of an effect
+    /// that listens or asks about it.
+    pub sound: bool,
     /// A pre-comp that was left out, as nobody sees it: its comp is there without its layers
     /// ([`bae_anim::EvaluatedComp::unseen`]). Who needs its picture after all asks for the comp
     /// again ([`crate::graph::CompFrames::comp_beyond`]).
@@ -432,13 +461,14 @@ pub struct RenderLayer {
     /// It has effects, all switched off by its Effects switch: [`Self::effects`] is empty.
     /// (A collapsed pre-comp with an effect is drawn on its own whether that is on or not.)
     pub effects_off: bool,
-    /// The masks effects are limited to (Compositing Options > Masks), by
-    /// effect prim: an effect's result shows inside its mask, the layer as it
-    /// was before the effect outside. In [`Self::masks`] these masks have
-    /// mode None (AE does not mask the layer with them).
-    pub effect_masks: Vec<(PrimPath, RenderMask)>,
+    /// The effects that do not show in full (Compositing Options). In [`Self::masks`] the masks
+    /// they are limited to have mode None (AE does not mask the layer with them).
+    pub effect_limits: Vec<EffectLimit>,
     /// Photoshop styles applied in composition space before the matte and blend.
     pub layer_styles: Option<RenderEffect>,
+    /// Some of them are not in it, as this computer has no graphics card
+    /// ([`bae_gpu::software_card`]).
+    pub styles_lack: bool,
     /// 3D layer (AE-CMP-400): layer space → comp space as a 4×4 matrix (anchor,
     /// scale, X/Y/Z rotation, orientation, position, parents). The layer is a
     /// plane seen through [`RenderComp::camera`] and depth sorted with the
@@ -627,13 +657,15 @@ impl RenderLayer {
             visible: true,
             active: true,
             inert: false,
+            sound: false,
             unseen: false,
             adjustment: false,
             masks: Vec::new(),
             effects: Vec::new(),
             effects_off: false,
-            effect_masks: Vec::new(),
+            effect_limits: Vec::new(),
             layer_styles: None,
+            styles_lack: false,
             matrix_3d: None,
             world_3d: None,
             motion_samples: Arc::new([]),
@@ -642,6 +674,23 @@ impl RenderLayer {
             material: Material::default(),
             continuous: false,
             read_precomps: Vec::new(),
+        }
+    }
+
+    /// Leaves out the styles that are not drawn where there is no graphics card
+    /// ([`bae_model::layer_styles::without_a_card`]).
+    pub(crate) fn leave_styles_out(&mut self) {
+        let Some(styles) = &mut self.layer_styles else {
+            return;
+        };
+        let among = self.track_matte.is_some() || self.preserve_transparency;
+        let left = bae_model::layer_styles::without_a_card(|id| styles.param(id), among);
+        self.styles_lack = left.lacks;
+        match left.off {
+            Some(off) => (styles.params.iter_mut())
+                .filter(|(id, _)| off.contains(id))
+                .for_each(|(_, value)| *value = Value::Bool(false)),
+            None => self.layer_styles = None,
         }
     }
 
@@ -676,9 +725,12 @@ impl RenderLayer {
                 variant.hash(h);
             }
         }
-        for (effect, mask) in &self.effect_masks {
-            effect.hash(h);
-            mask.hash_into(h);
+        for limit in &self.effect_limits {
+            limit.effect.hash(h);
+            limit.opacity.to_bits().hash(h);
+            if let Some(mask) = &limit.mask {
+                mask.hash_into(h);
+            }
         }
         for (layer, nested) in &self.read_precomps {
             layer.hash(h);
@@ -1222,10 +1274,15 @@ pub struct RenderMask {
 impl RenderMask {
     pub(crate) fn hash_into(&self, h: &mut impl Hasher) {
         self.path.hash(h);
-        hash_bezier(&self.shape, h);
         self.mode.hash(h);
         self.inverted.hash(h);
         self.opacity.to_bits().hash(h);
+        self.hash_shape_into(h);
+    }
+
+    /// Of what its coverage is made of.
+    pub(crate) fn hash_shape_into(&self, h: &mut impl Hasher) {
+        hash_bezier(&self.shape, h);
         self.feather.map(f32::to_bits).hash(h);
         self.expansion.to_bits().hash(h);
         self.linear_falloff.hash(h);
@@ -1234,6 +1291,17 @@ impl RenderMask {
             hash_bezier(p, h);
         }
     }
+}
+
+/// How much of an effect's result shows over what it got (Compositing Options).
+#[derive(Clone, Debug)]
+pub struct EffectLimit {
+    /// The `Effect` prim.
+    pub effect: PrimPath,
+    /// Masks: its result shows inside this one, the layer as it was before the effect outside.
+    pub mask: Option<RenderMask>,
+    /// Effect Opacity, 0 to 1.
+    pub opacity: f32,
 }
 
 /// An evaluated effect instance.

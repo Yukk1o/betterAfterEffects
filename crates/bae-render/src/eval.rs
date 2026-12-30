@@ -481,6 +481,7 @@ impl<'a> MockPass<'a> {
             let mut out = RenderLayer::new(layer.path().clone(), LayerContent::None);
             out.time = local;
             out.start_time = start;
+            out.sound = kind == "audio";
             out.time_scale = if stretch == 0.0 { 1.0 } else { stretch / 100.0 };
             out.in_point = in_point;
             out.out_point = out_point;

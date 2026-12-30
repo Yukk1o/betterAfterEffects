@@ -3,7 +3,9 @@
 //! source as a pale bar, and dragging it slip-edits (Alt-dragging the bar moves it,
 //! as in AE 26). Shift
 //! snaps the moving edge to the CTI, the work area, the comp's ends, other layers'
-//! In / Out points, keyframes and markers. One command on release.
+//! In / Out points, keyframes and markers. An end lands on a frame of the comp, whatever
+//! it was between two of them (AE: footage of another frame rate ends there). One command
+//! on release.
 
 use bae_motion::layer::slip_limit;
 use bae_motion::markers::markers_of;
@@ -65,6 +67,23 @@ impl TimelinePanel {
         }
     }
 
+    /// Where a trim by `d` puts an end of the span `(a, b)`: on a frame, one frame from the
+    /// other end at least, and within `bounds`, the source.
+    fn trimmed(
+        info: &CompInfo,
+        (a, b): (Time, Time),
+        bounds: (Time, Time),
+        end: bool,
+        d: Time,
+    ) -> Time {
+        let frame = info.frame_duration();
+        match end {
+            _ if d == Time::ZERO => [a, b][usize::from(end)],
+            false => info.nearest_frame(a + d).min(b - frame).max(bounds.0),
+            true => info.nearest_frame(b + d).max(a + frame).min(bounds.1),
+        }
+    }
+
     /// The bar drag's offset this frame (computed once, before the rows draw).
     pub(super) fn plan_bar_drag(
         &self,
@@ -113,6 +132,7 @@ impl TimelinePanel {
             let mut best: Option<(i64, Time, Time)> = None;
             for e in &edges {
                 if let Some(t) = crate::graph::snap_to(*e + raw, &targets, tol) {
+                    let t = info.nearest_frame(t);
                     let dist = (t - (*e + raw)).0.abs();
                     if best.is_none_or(|(d, _, _)| dist < d) {
                         best = Some((dist, t - *e, t));
@@ -146,7 +166,6 @@ impl TimelinePanel {
             return;
         }
         let stage = cx.stage;
-        let frame = info.frame_duration();
         match drag {
             Drag::Move { layers, .. } => {
                 cx.invoke_with("layer.shift_time", json!({"layers": layers, "delta": d}));
@@ -162,10 +181,9 @@ impl TimelinePanel {
                     let t = query::layer_timing(stage, layer);
                     let (a, b) = (t.in_point.min(t.out_point), t.in_point.max(t.out_point));
                     let bounds = Self::trim_bounds(stage, layer);
-                    let (from, to) = match drag {
-                        Drag::TrimIn { .. } => (a, (a + d).min(b - frame).max(bounds.0)),
-                        _ => (b, (b + d).max(a + frame).min(bounds.1)),
-                    };
+                    let end = matches!(drag, Drag::TrimOut { .. });
+                    let from = if end { b } else { a };
+                    let to = Self::trimmed(info, (a, b), bounds, end, d);
                     if from != to {
                         cx.invoke_with("layer.trim", json!({"layers": [layer], edge: to}));
                     }
@@ -213,7 +231,6 @@ impl TimelinePanel {
         let mut source = source_bar(stage, layer);
         let bounds = Self::trim_bounds(stage, layer);
         // Live preview of a bar drag.
-        let frame = info.frame_duration();
         if let Some(plan) = self.bar_plan {
             let d = plan.delta;
             match &self.drag {
@@ -223,10 +240,10 @@ impl TimelinePanel {
                     source = source.map(|(s, e)| (s + d, e + d));
                 }
                 Some(Drag::TrimIn { layers, .. }) if layers.contains(layer) => {
-                    a = (a + d).min(b - frame).max(bounds.0)
+                    a = Self::trimmed(info, (a, b), bounds, false, d);
                 }
                 Some(Drag::TrimOut { layers, .. }) if layers.contains(layer) => {
-                    b = (b + d).max(a + frame).min(bounds.1)
+                    b = Self::trimmed(info, (a, b), bounds, true, d);
                 }
                 Some(Drag::Slip { layers, .. }) if layers.contains(layer) => {
                     let d = slip_limit(stage, layer, d);

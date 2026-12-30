@@ -2,6 +2,8 @@
 //! from, walked the way AE walks them, read without running anything.
 //!
 //! * macOS: `.plugin` and `.bundle` bundles; Windows: `.aex` files.
+//! * macOS: aliases to one of these or to a folder are followed. (Windows' shortcuts
+//!   are not: After Effects passes over them, as its guide for plug-ins says; not tried.)
 //! * Folders whose name is in parentheses or begins with `~` are skipped (AE's
 //!   convention for switching plug-ins off; [`switched_off`]).
 //! * The same match name twice: the higher effect version wins, of the same
@@ -12,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::binary::{made_by_adobe, read_plugin, registers_itself};
 use crate::pipl::{CodeArch, PluginDescriptor, PluginKind};
@@ -85,9 +88,9 @@ pub fn ae_in_folder(folder: &Path) -> Option<PathBuf> {
 
 /// How many plug-in files are in `folder`, as [`scan`] looks for them.
 pub fn count(folder: &Path) -> usize {
-    let mut found = Walked::default();
-    walk(folder, 0, &mut found);
-    found.files.len()
+    files_in(std::slice::from_ref(&folder.to_owned()), &[])
+        .files
+        .len()
 }
 
 /// Where After Effects finds scripts, the newest first: with the program, then the user's own
@@ -488,12 +491,29 @@ fn switched_off(name: &str) -> bool {
 const DEEPEST: usize = 20;
 
 /// What is in a folder and those in it.
-#[derive(Default)]
 struct Walked {
     /// The plug-in files.
     files: Vec<PathBuf>,
-    /// Folders that could not be looked into.
+    /// Folders that could not be looked into, and aliases that lead nowhere.
     shut: Vec<Skipped>,
+    /// Where it began, and the folders aliases led to: those are not followed again.
+    followed: std::collections::HashSet<PathBuf>,
+    /// An alias was followed.
+    aliases: bool,
+    /// How long disks and servers aliases lead to may still take to answer.
+    patience: Duration,
+}
+
+impl Default for Walked {
+    fn default() -> Self {
+        Walked {
+            files: Vec::new(),
+            shut: Vec::new(),
+            followed: Default::default(),
+            aliases: false,
+            patience: Duration::from_secs(5),
+        }
+    }
 }
 
 fn walk(dir: &Path, depth: usize, out: &mut Walked) {
@@ -510,18 +530,54 @@ fn walk(dir: &Path, depth: usize, out: &mut Walked) {
             return;
         }
     };
-    let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    // Whether each is a folder, the listing says too (not of a link: that has to be followed).
+    let with_kind = |entry: std::fs::DirEntry| {
+        let path = entry.path();
+        let is_dir = match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => path.is_dir(),
+        };
+        (path, is_dir)
+    };
+    let mut entries: Vec<(PathBuf, bool)> = entries.flatten().map(with_kind).collect();
     entries.cold_sort();
-    for path in entries {
+    let aliases = bae_platform::alias::Aliases::of(dir);
+    for (path, is_dir) in entries {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if switched_off(name) {
             continue;
         }
         if is_plugin(&path) {
             out.files.push(path);
-        } else if path.is_dir() && depth < DEEPEST && !leads_back(&path) {
+        } else if is_dir && depth < DEEPEST && !leads_back(&path) {
             walk(&path, depth + 1, out);
+        } else if aliases.has(&path) {
+            follow(&path, depth, out);
         }
+    }
+}
+
+/// Looks at what an alias stands for as After Effects does (tried with 26.2.1): at a plug-in, or a
+/// folder of them, aliases in it too, but not where it is another alias. The alias' own name can
+/// switch it off, the name of what it stands for does not.
+fn follow(alias: &Path, depth: usize, out: &mut Walked) {
+    /// Any has this long, however long others took.
+    const LEAST: Duration = Duration::from_millis(250);
+    let began = Instant::now();
+    let to = bae_platform::alias::leads_to(alias, out.patience.max(LEAST));
+    out.patience = out.patience.saturating_sub(began.elapsed());
+    out.aliases = true;
+    let Some(to) = to else {
+        out.shut.push(Skipped {
+            path: alias.to_owned(),
+            why: LEADS_NOWHERE.to_owned(),
+        });
+        return;
+    };
+    if is_plugin(&to) {
+        out.files.push(to);
+    } else if to.is_dir() && depth < DEEPEST && out.followed.insert(to.clone()) {
+        walk(&to, depth + 1, out);
     }
 }
 
@@ -539,12 +595,14 @@ fn leads_back(path: &Path) -> bool {
 fn files_in(folders: &[PathBuf], installed: &[AfterEffects]) -> Walked {
     let newest = installed.last();
     let mut seen = std::collections::HashSet::new();
-    let mut all = Walked::default();
+    let real = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+    let (mut all, mut files) = (Walked::default(), Vec::new());
     for folder in folders {
-        let mut walked = Walked::default();
-        walk(folder, 0, &mut walked);
-        let mut found = walked.files;
-        all.shut.extend(walked.shut);
+        if cfg!(target_os = "macos") {
+            all.followed.insert(real(folder));
+        }
+        walk(folder, 0, &mut all);
+        let mut found = std::mem::take(&mut all.files);
         let older = installed
             .iter()
             .any(|ae| Some(ae) != newest && ae.plug_ins() == *folder);
@@ -555,10 +613,15 @@ fn files_in(folders: &[PathBuf], installed: &[AfterEffects]) -> Walked {
             };
             found.retain(|file| !again(file));
         }
-        let new = found.into_iter().filter(|file| seen.insert(file.clone()));
-        all.files.extend(new);
+        files.extend(found.into_iter().filter(|file| seen.insert(file.clone())));
     }
-    all
+    if all.aliases {
+        // (An alias can lead to what is found without it, by another path.)
+        seen.clear();
+        files.retain(|file| seen.insert(real(file)));
+        all.shut.retain(|shut| seen.insert(real(&shut.path)));
+    }
+    Walked { files, ..all }
 }
 
 /// A plug-in file that was found and cannot be used, or a folder that cannot be looked into.
@@ -578,6 +641,9 @@ impl std::fmt::Display for Skipped {
 
 /// How the reason starts that a folder could not be looked into.
 pub const SHUT: &str = "the folder cannot be opened";
+/// The reason an alias is not followed: what it stands for is not there, or its disk or server is
+/// not.
+pub const LEADS_NOWHERE: &str = "what this alias stands for is not there";
 /// The reason a file is not used that does not say what it is.
 pub const NO_EFFECT: &str = "no PiPL";
 /// The reason a plug-in for other computers is not used: Windows' of 32 bits, or a Mac's of
@@ -640,7 +706,7 @@ pub fn is_adobes(path: &Path) -> bool {
 /// The effects in `folders`, without running any.
 pub fn scan(folders: &[PathBuf]) -> Found {
     let installed = installed_ae();
-    let Walked { files, shut } = files_in(folders, &installed);
+    let Walked { files, shut, .. } = files_in(folders, &installed);
     // (One that was copied here has its plug-ins in a folder like the installed ones.)
     let copied: Vec<PathBuf> = (folders.iter())
         .filter_map(|f| ae_in_folder(f.parent()?))
@@ -1034,6 +1100,64 @@ mod folder_tests {
         };
         std::fs::write(program, "").unwrap();
         assert_eq!(newest_of(ae_in(root.path())), Some(app));
+    }
+
+    /// What AE 26.2.1 loaded of plug-ins that aliases of all kinds lead to; each once, also
+    /// where there are two ways to it, and folders that lead to each other are left again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn aliases_are_followed_as_after_effects_does() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let at = |name: &str| root.join(name);
+        let there = |name: &str| put(at("elsewhere").join(name).join("P"));
+        let found = ["a plug-in", "folder/in it", "chain", "(off)", "twice"];
+        let mut found: Vec<_> = found.map(there).into();
+        found.push(put(at("plug-ins/deeper/Own")));
+        let (off, once_more) = (there("not this"), there("behind another"));
+        std::fs::create_dir_all(at("to the chain")).unwrap();
+        std::fs::create_dir_all(at("gone")).unwrap();
+        let elsewhere = |name: &str| at("elsewhere").join(name);
+        let parent = |file: &Path| file.parent().unwrap().to_owned();
+        bae_platform::alias::make(&[
+            (at("plug-ins/P alias"), found[0].clone()),
+            (at("plug-ins/folder alias"), elsewhere("folder")),
+            (at("to the chain/next"), elsewhere("chain")),
+            (at("plug-ins/chain"), at("to the chain")),
+            (at("plug-ins/off behind it"), elsewhere("(off)")),
+            (at("plug-ins/twice"), elsewhere("twice")),
+            (at("plug-ins/twice too"), elsewhere("twice")),
+            (at("plug-ins/again"), at("plug-ins/deeper")),
+            (at("plug-ins/and again"), at("plug-ins/deeper/Own.plugin")),
+            // Back to where it is, and there and back.
+            (at("plug-ins/deeper/up"), at("plug-ins")),
+            (at("to the chain/back"), at("plug-ins")),
+            // Switched off, behind another alias, and to nothing.
+            (at("plug-ins/(off)"), parent(&off)),
+            (at("first"), parent(&once_more)),
+            (at("plug-ins/second"), at("first")),
+            (at("plug-ins/to nothing"), at("gone")),
+        ]);
+        std::fs::remove_dir(at("gone")).unwrap();
+        // (By another way than the real one, as a user may have it.)
+        std::os::unix::fs::symlink(&root, at("way")).unwrap();
+        let folders = [at("way/plug-ins"), elsewhere("chain")];
+        let walked = files_in(&folders, &[]);
+        let mut files: Vec<_> = walked
+            .files
+            .iter()
+            .map(|f| f.canonicalize().unwrap())
+            .collect();
+        files.sort();
+        found.sort();
+        assert_eq!(files, found);
+        assert_eq!(count(&folders[0]), found.len());
+        let shut: Vec<_> = walked
+            .shut
+            .iter()
+            .map(|s| (&s.path, s.why.as_str()))
+            .collect();
+        assert_eq!(shut, [(&at("way/plug-ins/to nothing"), LEADS_NOWHERE)]);
     }
 
     /// A folder linked into itself is looked into once.

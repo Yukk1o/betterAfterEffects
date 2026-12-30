@@ -19,9 +19,10 @@ use std::path::Path;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::core::GUID;
 
-use super::Source;
 use super::encode::{VideoInput, Writer};
 use super::platform::{Platform, frame_index, timestamp};
+use super::{Source, edits};
+use crate::mp4::Track;
 use crate::trim::{PartSound, TrimMode, TrimPlan, TrimRequest, TrimResult, Trimmer, plan_trim};
 use crate::{
     EncodeSettings, Encoder, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource,
@@ -50,6 +51,7 @@ impl Trimmer for MfTrimmer {
         let display = std::mem::take(&mut source.display);
         let info = source.info().clone();
         let rate = source.rate;
+        source.by_the_edits();
         let sync = source.sync_frames();
         let mut plan = plan_trim(&info, sync.as_deref(), request)?;
         prepare_output(&request.source, &request.output)?;
@@ -211,6 +213,14 @@ impl Source {
         let (writer, video_out, audio_out) =
             open_writer(&self.platform, output, &video_type, audio.as_ref())?;
         let audio_index = audio.map(|(index, _)| index);
+        // What brings the sound's times to the picture's: the reader may give each track so much
+        // later as its own edits are long.
+        let late = self.unedited.unwrap_or(0);
+        let sound_after = match edits::late(&self.platform, path, &moov, Track::Sound) {
+            Some(sound) => late - sound,
+            None if late == 0 || audio_index.is_none() => 0,
+            None => return Err(unsure("the times of the sound")),
+        };
 
         let mut frames = 0_u64;
         // How long before the picture the copied sound starts.
@@ -224,13 +234,16 @@ impl Source {
             }
             // MF starts the video at the keyframe at or before the position. The
             // sound starts earlier: its first packets are not right by
-            // themselves, and one rarely starts with the picture.
-            let sound_from = (zero - SOUND_LEAD).max(self.start);
+            // themselves, and one rarely starts with the picture. (Not even that of the first
+            // one: what the encoder needs before it is cut away.)
+            let sound_from = zero - SOUND_LEAD;
             let position = if audio_index.is_some() {
-                sound_from
+                sound_from.min(sound_from - sound_after)
             } else {
                 zero
             };
+            let last = self.length.map_or(i64::MAX, |length| (length - 1).max(0));
+            let position = position.clamp(0, last);
             reader.SetCurrentPosition(&GUID::zeroed(), &position.into())?;
             let mut first_sound = None;
             let mut video_done = false;
@@ -287,6 +300,7 @@ impl Source {
                 } else if Some(stream) == audio_index
                     && let Some(sample) = sample
                 {
+                    let time = time + sound_after;
                     if time >= end {
                         done = true;
                     } else if time >= sound_from {

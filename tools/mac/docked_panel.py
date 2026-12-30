@@ -4,8 +4,8 @@
 
 What tools/windows/docked_panel.py does on Windows, as far as a script gets on a Mac: one extension panel is docked on
 the left, one on the right, then the left one in the middle, where dialogs come. While a window is open a page misses
-what lies over it and nothing else; afterwards it is as it was, takes a click and what is typed. Needs Pillow. Takes
-the keyboard and the pointer, and quits BAE: only for a computer nobody uses.
+what lies over it and nothing else, and no click reaches it; afterwards it is as it was, takes a click and what is
+typed. Needs Pillow. Takes the keyboard and the pointer, and quits BAE: only for a computer nobody uses.
 """
 
 import argparse
@@ -18,11 +18,11 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "windows"))
-from extension_pages import FIELD, changed, make, reaches_past, where  # noqa: E402
+from extension_pages import FIELD, changed, make, reaches_past  # noqa: E402
 
 SIDE = 260
 COLORS = {"green": (0, 255, 0), "blue": (0, 0, 255), "red": (255, 0, 0)}
-KEYS = {"a": 0, "q": 12, "v": 9, "n": 45, "o": 31, ",": 43, "esc": 53}
+KEYS = {"a": 0, "q": 12, "v": 9, "w": 13, "n": 45, "o": 31, ",": 43, "esc": 53}
 EVENTS = """
 ObjC.import("CoreGraphics");
 function mouse(kind, x, y, button) { $.CGEventPost(0, $.CGEventCreateMouseEvent(null, kind, {x: x, y: y}, button || 0)); delay(0.05); }
@@ -47,13 +47,21 @@ def osa(text, language="JavaScript"):
     return done.stdout.strip()
 
 
+def ours():
+    """What is sent goes to whatever is in front: that has to be the BAE of this test, or it ends here."""
+    front = osa('ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier')
+    assert front == str(ours.pid), f"the program in front is {front}, not BAE ({ours.pid}): nothing was sent"
+
+
 def click(x, y, right=False):
+    ours()
     down, up, button = (3, 4, 1) if right else (1, 2, 0)
     osa(EVENTS + f"mouse(5, {x}, {y}); mouse({down}, {x}, {y}, {button}); mouse({up}, {x}, {y}, {button});")
     time.sleep(0.4)
 
 
 def key(name, command=False):
+    ours()
     osa(EVENTS + f"key({KEYS[name]}, {0x100000 if command else 0});")
     time.sleep(0.4)
 
@@ -93,6 +101,7 @@ class Test:
         log = open(os.path.join(self.out, "bae.txt"), "ab")
         program = os.path.join(self.app, "Contents", "MacOS", "bae")
         self.bae = subprocess.Popen([program, "--log", "info"], stdout=log, stderr=log, env={**os.environ, "BAE_HOME": self.home})
+        ours.pid = self.bae.pid
         self.width, self.height = [int(v) for v in osa('ObjC.import("AppKit"); const f = $.NSScreen.mainScreen.frame.size; f.width + " " + f.height').split()]
         time.sleep(25)
         size = (int(self.width * 0.9), int(self.height * 0.8)) if self.restored else (self.width, self.height - 30)
@@ -112,10 +121,25 @@ class Test:
         self.grab().save(os.path.join(self.out, f"{self.shots:02}_{name}.png"))
 
     def page(self, name):
-        """(The system changes colours for the display: what is near counts.)"""
+        """Where the page is, and how many pixels are near its colour (the system changes colours for the display).
+        A button of the window or an icon in the Dock can be as green: only what is as long as the page counts."""
+        from PIL import ImageChops
+
         picture = self.grab()
         r, g, b = [c.point(lambda v, w=w: 255 if abs(v - w) < 90 else 0) for c, w in zip(picture.split(), COLORS[name])]
-        return where(self.image.merge("RGB", (r, g, b)), (255, 255, 255))
+        both = ImageChops.multiply(ImageChops.multiply(r, g), b)
+
+        def ends(line):
+            line = list(line.getdata())
+            there = [i for i, v in enumerate(line) if v > max(line) * 0.3]
+            return there[0], there[-1] + 1
+
+        count = both.histogram()[255]
+        if not count:
+            return None, 0
+        left, right = ends(both.resize((both.width, 1), self.image.BOX))
+        top, bottom = ends(both.crop((left, 0, right, both.height)).resize((1, both.height), self.image.BOX))
+        return (left, top, right, bottom), count
 
     def said(self, name):
         with open(os.path.join(self.folder, name + ".txt"), encoding="utf-8") as file:
@@ -182,6 +206,7 @@ class Test:
         now = self.grab()
         self.shot(f"{side} {name}")
         everything = (0, 30, self.width, self.height)
+        spots = []
         if changed(before, now, everything)[1] < 2000:
             self.add(False, f"{side}, {name}: it did not open")
             return
@@ -189,9 +214,24 @@ class Test:
         for page, box in at.items():
             hole, count, whole = changed(before, now, box)
             of = (hole[2] - hole[0]) * (hole[3] - hole[1]) if hole else 0
-            fine = count == 0 or count >= of * 0.85 and (count < whole * 0.98 or reaches_past(before, now, box))
+            if hole:
+                # On the window that is over the page, and on what is left of the page beside it.
+                left, top, right, bottom = (n + box[i % 2] + 2 for i, n in enumerate(hole))
+                spots.append((left + 30, top + 12))
+                corners = [(x, y) for x in (box[0] + 8, box[2] - 8) for y in (box[1] + 60, box[3] - 8)]
+                spots += [(x, y) for x, y in corners if not (left <= x < right and top <= y < bottom)][:1]
+            fine = count == 0 or count >= of * 0.85 and (
+                # (The system's window darkens all of BAE's.)
+                count < whole * 0.98 or "system" in name or reaches_past(before, now, box, (0, 30, *self.size[:1], 30 + self.size[1])))
             row[page] = "untouched" if not count else f"{100 * count / whole:.0f} % covered" + ("" if fine else ", MORE than what is over it")
             good &= fine
+        if name == "Composition Settings" and spots:
+            # (The others close or do something where they are clicked.)
+            pressed = {page: self.said(page)[0] for page in at}
+            for spot in spots:
+                click(*spot)
+            row["clicks"] = "its own" if pressed == {page: self.said(page)[0] for page in at} else "THE PAGE'S, too"
+            good &= row["clicks"] == "its own"
         closes()
         back = until(lambda: all(changed(before, self.grab(), b)[1] == 0 for b in at.values()), 12)
         row["back"] = "yes" if back else "NO"
@@ -233,13 +273,15 @@ def main():
             print(side, at, flush=True)
             test.shot(side)
             green = at["green"]
+            # Its tab: in the middle another one is before it.
+            tab = 40 if side == "at the side" else 210
             for name, opens, closes in (
-                ("Preferences", lambda: key(",", True), esc),
+                ("Preferences", lambda: menu("BAE", "Settings", "Startup & Repair..."), esc),
                 ("About", lambda: menu("BAE", "About BAE..."), esc),
                 ("Composition Settings", lambda: key("n", True), esc),
-                ("Plug-in Market", lambda: menu("Window", "Plug-in Market"), lambda: key("esc")),
-                ("Panel menu", lambda: click(green[0] + 110, green[1] - 14), esc),
-                ("Context menu", lambda: click(green[0] + 40, green[1] - 14, True), esc),
+                ("Plug-in Market", lambda: menu("Window", "Plug-in Market..."), lambda: key("w", True)),
+                ("Panel menu", lambda: click(green[0] + tab + 46, green[1] - 14), esc),
+                ("Context menu", lambda: click(green[0] + tab, green[1] - 14, True), esc),
                 ("Open file (system)", lambda: key("o", True), esc),
             ):
                 test.one(side, name, opens, closes, at)
@@ -249,7 +291,7 @@ def main():
     finally:
         test.bae.kill()
     for row in test.table:
-        print("TABLE", "Mac", "restored" if a.restored else "whole screen", *(row.get(k, "") for k in ("side", "window", "green", "blue", "back", "keys", "green takes", "blue takes")), sep=" | ")
+        print("TABLE", "Mac", "restored" if a.restored else "whole screen", *(row.get(k, "") for k in ("side", "window", "green", "blue", "clicks", "back", "keys", "green takes", "blue takes")), sep=" | ")
     print("RESULT failed:", test.failed)
     sys.exit(1 if test.failed else 0)
 

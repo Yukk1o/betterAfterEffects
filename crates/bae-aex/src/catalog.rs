@@ -14,7 +14,9 @@ use bae_aex_host::ipc::{CLOSED, EffectInfo, NO_RUNNER, Runner, RunnerError, TOO_
 pub use bae_aex_host::ipc::{NOT_HERE, NOT_PROVIDED};
 use bae_aex_host::model::effect_def;
 use bae_aex_host::pipl::{MatchName, PluginDescriptor};
-use bae_aex_host::scan::{Found, Installed, NO_CODE, NO_EFFECT, SHUT, is_adobes, scan};
+use bae_aex_host::scan::{
+    Found, Installed, LEADS_NOWHERE, NO_CODE, NO_EFFECT, SHUT, is_adobes, scan,
+};
 use bae_app::Owner;
 use bae_model::ColdCollect;
 use bae_plugin::{AppEffectRegistries, Notice, NoticeKind, Notices};
@@ -97,6 +99,11 @@ struct Cache {
     /// `crashed` of earlier caches, never tried again, is left behind.)
     #[serde(default)]
     crashes: BTreeMap<PathBuf, Crashes>,
+    /// Plug-in files that did not answer the last time they were read, and their stamps then:
+    /// read after all others at every start, since it may have been the computer's fault (a
+    /// service of the system's or a licence's that hangs).
+    #[serde(default)]
+    silent: BTreeMap<PathBuf, (u64, u64)>,
     /// Plug-in files macOS kept from running when described, and their
     /// quarantine value then: not described again until it changes (the
     /// user allows it).
@@ -156,6 +163,7 @@ fn blocked_quarantine(_: &Path) -> Option<String> {
 const BLOCKED: &str = "macOS is blocking it";
 const CRASHED: &str = "it crashed BAE's plug-in runner when its effects were read";
 const GAVE_UP: &str = "it crashed BAE's plug-in runner each of the last";
+const SILENT: &str = "it did not answer when its effects were read";
 
 /// The causes this catalog knows for a plug-in file that is not loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +174,8 @@ pub enum NotLoaded<'a> {
     Crashed,
     /// It did so at each of the last starts; not tried again.
     GaveUp,
+    /// It did not answer when its effects were read; tried again at every start, last of all.
+    Silent,
     /// It did not start, after it asked for these suites, which BAE does not
     /// have.
     Lacks(&'a str),
@@ -183,6 +193,8 @@ pub enum NotLoaded<'a> {
     Forbidden,
     /// It may not be read, or its folder.
     NoAccess,
+    /// It is an alias to what is not there now.
+    LeadsNowhere,
     /// The user closed the window it asked something in: to sign in, for its licence.
     Closed,
     /// There is no effect in it, as far as it can be read.
@@ -225,9 +237,11 @@ impl<'a> NotLoaded<'a> {
             (BLOCKED, NotLoaded::Blocked),
             (CRASHED, NotLoaded::Crashed),
             (GAVE_UP, NotLoaded::GaveUp),
+            (SILENT, NotLoaded::Silent),
             (NO_RUNNER, NotLoaded::Runner),
             (NO_CODE, NotLoaded::OtherComputer),
             (NO_EFFECT, NotLoaded::NoEffect),
+            (LEADS_NOWHERE, NotLoaded::LeadsNowhere),
             (CLOSED, NotLoaded::Closed),
         ];
         known
@@ -305,6 +319,15 @@ impl Unused {
 fn blocked_message(path: &Path) -> String {
     format!(
         "{0}: {BLOCKED} (it was downloaded and has not been allowed to run): allow it in System Settings > Privacy & Security, or remove its quarantine with xattr -dr com.apple.quarantine \"{0}\", then restart BAE",
+        path.display()
+    )
+}
+
+/// Why a plug-in file that did not answer when its effects were read is not loaded (`why`: how
+/// long it was waited for), and when it is tried again.
+fn silent_message(path: &Path, why: &str) -> String {
+    format!(
+        "{}: {SILENT} ({why}); tried again, after all others, when BAE next starts",
         path.display()
     )
 }
@@ -567,6 +590,7 @@ fn describer(runner_exe: &Path, background: bool) -> Describe {
         let start = std::time::Instant::now();
         let read = || {
             let mut r = Runner::start_for(&runner, path)?;
+            r.watch_cpu(bae_platform::process::cpu_time);
             if background && !wanted {
                 r.stay_in_background(bae_platform::process::lower_priority);
             }
@@ -593,8 +617,22 @@ type Describe = Box<dyn Fn(&Path, bool) -> Described + Send + Sync>;
 
 /// Plug-in files described at a time.
 const AT_ONCE: usize = 2;
-/// More while that many of them wait for the user.
+/// More while that many of them wait for the user, or for something else.
 const WAIT_AT_ONCE: usize = 4;
+/// So many of them for those that do nothing.
+const STUCK_AT_ONCE: usize = 2;
+
+/// How many more files may be read at a time because so many are not being read: their plug-ins
+/// wait for the user in a window of their own, or do nothing at all.
+fn places_given_up() -> usize {
+    let stuck = bae_aex_host::ipc::doing_nothing().min(STUCK_AT_ONCE);
+    // (Each more takes memory for its process.)
+    let stuck = match stuck > 0 && bae_aex_host::memory::is_short() {
+        true => 0,
+        false => stuck,
+    };
+    bae_aex_host::windows::waiting().len() + stuck
+}
 
 /// [`register_installed`], reading files with `describe`, and `again` those that failed
 /// before; and how many effects are gone.
@@ -645,13 +683,16 @@ fn register_known(
             }
         }
         found => {
-            let (crashes, blocked) = found.map(|c| (c.crashes, c.blocked)).unwrap_or_default();
+            let (crashes, silent, blocked) = found
+                .map(|c| (c.crashes, c.silent, c.blocked))
+                .unwrap_or_default();
             Cache {
                 changed: false,
                 format: DESCRIPTION_FORMAT,
                 runner,
                 files: BTreeMap::new(),
                 crashes,
+                silent,
                 blocked,
                 general: BTreeMap::new(),
             }
@@ -703,15 +744,17 @@ fn register_known(
     // before any unrelated runner can block or crash. Keep file order
     // within each group. A project reader may still claim any job.
     let mut files: Vec<_> = files.into_iter().collect();
-    // (Those that failed last time come last of all.)
+    // (Those that failed last time come last, and after them those that did not answer.)
     let unread = |(path, effects): &(PathBuf, Vec<Installed>)| match cache.files.get(path) {
         Some(file) if file.stamp != stamp(path) => 1,
         Some(file) if !file.stands(effects, again) => 2,
         Some(_) => 0,
+        None if !again && cache.silent.get(path) == Some(&stamp(path)) => 3,
         None => 1,
     };
     files.sort_by_cached_key(unread);
     let read = files.partition_point(|file| unread(file) == 0);
+    let sure = files.partition_point(|file| unread(file) < 3);
     let learned = Arc::new(crate::learned::Learned::load(
         cache_file.path.with_file_name("aex-learned.json"),
     ));
@@ -734,26 +777,64 @@ fn register_known(
         .expect("one scan per cache file");
     // Known ones that are not in the menus yet.
     let left = Arc::new(AtomicUsize::new(read));
+    // Those to wait for: all but the ones that will probably not answer again.
+    let settles = Arc::new(registering.settles());
+    let unsettled = Arc::new(AtomicUsize::new(sure));
+    if sure == 0 {
+        settles();
+    }
     let entries = files.into_iter().enumerate().map(|(at, (path, effects))| {
         let names = effects
             .iter()
             .map(|e| e.descriptor.match_name.as_str().to_owned())
             .collect();
         let (scan, left) = (scan.clone(), left.clone());
+        let (settles, unsettled) = (settles.clone(), unsettled.clone());
         (names, move |wanted| {
             let _ = scan.register_file(path, effects, wanted);
             if at < read {
                 left.fetch_sub(1, Ordering::Release);
             }
+            if at < sure && unsettled.fetch_sub(1, Ordering::AcqRel) == 1 {
+                settles();
+            }
         })
     });
-    // One that waits for the user in a window of its own holds up no other.
-    let workers = || AT_ONCE + bae_aex_host::windows::waiting().len();
+    // One that waits holds up no other.
+    let workers = || AT_ONCE + places_given_up();
+    let as_asked = registering.is_as_asked();
+    let later = || left.load(Ordering::Acquire) > 0 || bae_gpu::warm_up::user_is_busy();
     registering.run_paced(entries, AT_ONCE + WAIT_AT_ONCE, workers, |at| {
-        at >= read && (left.load(Ordering::Acquire) > 0 || bae_gpu::warm_up::user_is_busy())
+        at >= read && (as_asked || later())
     });
     cache_file.save();
     (std::mem::take(&mut *scan.done.lock()), gone)
+}
+
+/// BAE's own effect `own` as AE says it to plug-ins, in AE's Chinese version if `chinese`
+/// (26.2.1 says 双向模糊, 模糊和锐化). Those AE has in no menu (the old ones it keeps for old
+/// projects, Paint, Puppet) are in a category that says so; FX Console leaves them out by it.
+/// The controls that come with presets have no category.
+fn as_in_ae(own: &bae_model::EffectDef, chinese: bool) -> InstalledEffect {
+    /// Layer ▸ Camera ▸ Create Stereo 3D Rig brings it.
+    const STEREO: &str = "ADBE Stereo 3D Controls";
+    let mut aes = bae_catalog::ae_effects().iter();
+    let known = aes.find(|e| e.match_name == own.match_name);
+    let category = match own.category.as_str() {
+        category if known.is_some() || own.plugin.is_some() => category,
+        _ if own.match_name == STEREO => "",
+        "" => "",
+        _ => bae_model::effect::UNLISTED,
+    };
+    let own_chinese = || Some(bae_effects::get(&own.match_name)?.info.name_zh.as_str());
+    let chinese_name = chinese.then(|| known.map(|e| e.name_zh).or_else(own_chinese));
+    let chinese_name = chinese_name.flatten().filter(|name| !name.is_empty());
+    let chinese_category = bae_i18n::translation(category).filter(|_| chinese);
+    InstalledEffect {
+        match_name: own.match_name.clone(),
+        name: chinese_name.unwrap_or(&own.name).to_owned(),
+        category: chinese_category.unwrap_or(category).to_owned(),
+    }
 }
 
 /// Lists the effects there are for a plug-in that asks for all: BAE's own and those of the
@@ -771,13 +852,9 @@ fn installed_effects(
             category: category(&f.descriptor.category).to_owned(),
         })
         .collect();
-    Box::new(move || {
+    Box::new(move |chinese| {
         let own = registries.definitions.snapshot();
-        let own = own.iter().map(|entry| InstalledEffect {
-            match_name: entry.item().match_name.clone(),
-            name: entry.item().name.clone(),
-            category: entry.item().category.clone(),
-        });
+        let own = own.iter().map(|entry| as_in_ae(entry.item(), chinese));
         let mut all: BTreeMap<String, InstalledEffect> = of_files
             .iter()
             .cloned()
@@ -935,9 +1012,21 @@ impl Scan {
                 cache.changed = true;
                 // A quarantined file the user has not allowed hangs in
                 // macOS's check when it is loaded.
+                let was_silent = cache.silent.remove(&path) == Some(stamp);
                 if let (Err(RunnerError::Crashed(_)), Some(value)) = (&described, &blocked) {
                     cache.blocked.insert(path.clone(), value.clone());
                     vec![Err(blocked_message(&path))]
+                } else if let Err(e @ RunnerError::Crashed(why)) = &described
+                    && e.timed_out()
+                {
+                    cache.files.remove(&path);
+                    cache.blocked.remove(&path);
+                    cache.crashes.remove(&path);
+                    cache.silent.insert(path.clone(), stamp);
+                    let message = silent_message(&path, why);
+                    // (Not said again at every start.)
+                    not_loaded = (!was_silent).then(|| message.clone());
+                    vec![Err(message)]
                 } else if let Err(RunnerError::Crashed(why)) = &described {
                     // Not kept with the files: tried again next start.
                     cache.files.remove(&path);
@@ -1062,6 +1151,12 @@ impl Scan {
             self.known.has(&other) || self.register_file(other.path.clone(), vec![other], wanted)
         })
     }
+}
+
+/// Whether the installed plug-in has to be read for effect `name`, of which BAE has `known`: not
+/// where BAE's own is used.
+pub fn is_needed(name: &str, known: Option<&bae_model::EffectDef>) -> bool {
+    known.is_none_or(is_plugins) || PLUGIN_FIRST.contains(&name)
 }
 
 /// Whether an effect is an AE plug-in's, not BAE's own.
@@ -1244,6 +1339,80 @@ mod dialog_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AE's own effects as its Chinese version says them, others as they are; the old ones it
+    /// hides in the category it hides them in.
+    #[test]
+    fn plug_ins_are_told_of_effects_as_in_ae() {
+        let told_of =
+            |plugin: Option<&str>, match_name: &str, name: &str, category: &str, chinese| {
+                let own = bae_model::EffectDef {
+                    match_name: match_name.into(),
+                    name: name.into(),
+                    category: category.into(),
+                    plugin: plugin.map(|id| bae_model::effect::PluginRef {
+                        id: id.into(),
+                        version: String::new(),
+                    }),
+                    params: Vec::new(),
+                    thread_safe: true,
+                    gpu: true,
+                };
+                let said = as_in_ae(&own, chinese);
+                assert_eq!(said.match_name, match_name);
+                (said.name, said.category)
+            };
+        let told = |match_name: &str, name: &str, category: &str, chinese| {
+            told_of(None, match_name, name, category, chinese)
+        };
+        let is = |name: &str, category: &str| (name.to_owned(), category.to_owned());
+        let blur = |chinese| {
+            told(
+                "ADBE Bilateral",
+                "Bilateral Blur",
+                "Blur & Sharpen",
+                chinese,
+            )
+        };
+        assert_eq!(blur(true).0, "\u{53cc}\u{5411}\u{6a21}\u{7cca}");
+        assert_eq!(blur(false), is("Bilateral Blur", "Blur & Sharpen"));
+        let old = |chinese| told("ADBE Box Blur", "Box Blur", "Obsolete", chinese);
+        assert_eq!(old(false), is("Box Blur", "_Obsolete"));
+        assert_eq!(old(true).0, "\u{65b9}\u{6846}\u{6a21}\u{7cca}");
+        // Others' are as they say themselves.
+        let other = told_of(Some("vendor"), "Vendor", "Glow", "Vendor", true);
+        assert_eq!(other, is("Glow", "Vendor"));
+        // All of BAE's own, as AE 26.2.1 lists them (Chinese version, `app.effects`): those of
+        // its menu in their categories, the presets' controls in none, the rest hidden.
+        let menu: std::collections::HashSet<&str> = bae_catalog::ae_effects()
+            .iter()
+            .map(|e| e.match_name)
+            .collect();
+        let mut controls = 0;
+        for own in bae_effects::builtins().iter().map(|own| &own.info) {
+            let said = told(&own.match_name, &own.name, &own.category, true);
+            assert!(!said.0.is_empty(), "{}", own.match_name);
+            let hidden = said.1 == bae_model::effect::UNLISTED;
+            if menu.contains(own.match_name.as_str()) {
+                assert!(!hidden && !said.1.is_empty(), "{}", own.match_name);
+            } else {
+                assert!(hidden || said.1.is_empty(), "{}", own.match_name);
+            }
+            if said.1.is_empty() {
+                controls += 1;
+                assert!(!said.0.is_ascii(), "{}: {}", own.match_name, said.0);
+            }
+        }
+        assert!(controls > 40, "{controls}");
+        assert_eq!(
+            told("ADBE FreePin3", "Puppet", "Distort", false).1,
+            "_Obsolete"
+        );
+        assert_eq!(
+            told("ADBE Paint", "Paint", "Generate", false).1,
+            "_Obsolete"
+        );
+    }
 
     /// A first search, with `describe` instead of a runner.
     fn first_with(
@@ -1430,70 +1599,106 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// A plug-in that hangs when its effects are read (its runner is
-    /// stopped as not answering) is read once, not again right away; it
-    /// is said not to be loaded, and the scan goes on to the next file.
+    /// A plug-in that hangs when its effects are read (its runner is stopped as not
+    /// answering) is read once a start, and never given up, but from then on after all others,
+    /// and nobody waits for it. It is said once not to be loaded.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_plugin_that_hangs_is_not_read_again_and_the_scan_goes_on() {
+    fn a_plugin_that_hangs_is_read_last_and_not_waited_for() {
         use bae_aex_host::caps::EffectCaps;
+        use std::sync::atomic::AtomicBool;
+
         let root = std::env::temp_dir().join(format!("bae-aex-hang-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let folder = root.join("Plug-ins");
-        bae_aex_host::testing::effect_bundle(
-            &folder.join("Stuck.plugin"),
-            "Vendor Stuck",
-            "Stuck",
-            1,
-        );
-        bae_aex_host::testing::effect_bundle(&folder.join("Fine.plugin"), "Vendor Fine", "Fine", 1);
+        let put = |name: &str| {
+            let (file, effect) = (format!("{name}.plugin"), format!("Vendor {name}"));
+            bae_aex_host::testing::effect_bundle(&folder.join(file), &effect, name, 1);
+        };
+        for name in ["Fine", "Stuck"] {
+            put(name);
+        }
         let runner = root.join("runner");
         std::fs::write(&runner, "1").unwrap();
-        let stuck_reads = Arc::new(AtomicUsize::new(0));
-        let counted = stuck_reads.clone();
-        let describe: Describe = Box::new(move |path, _| {
-            if path.ends_with("Stuck.plugin") {
-                counted.fetch_add(1, Ordering::SeqCst);
-                return Err(RunnerError::Crashed(
-                    "the plug-in did not answer within 30 s and was stopped".into(),
-                ));
-            }
-            Ok(vec![Ok(EffectInfo {
-                name: "Fine".into(),
-                category: "Test".into(),
-                match_name: "Vendor Fine".into(),
-                caps: EffectCaps::default(),
-                params: Vec::new(),
-                options_button: None,
-                idle: false,
-            })])
-        });
-        let notices = Notices::default();
-        let registries = AppEffectRegistries {
-            definitions: Arc::new(bae_app::Registry::default()),
-            effects: Arc::new(bae_app::Registry::default()),
+        // What a start read, and what of it was there before the one that hangs was done.
+        let start = |waits: bool| {
+            let reads = Arc::new(Mutex::new(Vec::new()));
+            let (go_on, read) = (Arc::new(AtomicBool::new(!waits)), reads.clone());
+            let gate = go_on.clone();
+            let describe: Describe = Box::new(move |path, _| {
+                let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+                read.lock().push(name.clone());
+                if name == "Stuck" {
+                    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while !gate.load(Ordering::SeqCst) && std::time::Instant::now() < end {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    return Err(RunnerError::Crashed(
+                        "the plug-in did not answer within 30 s and was stopped".into(),
+                    ));
+                }
+                Ok(vec![Ok(EffectInfo {
+                    match_name: format!("Vendor {name}"),
+                    name,
+                    category: "Test".into(),
+                    caps: EffectCaps::default(),
+                    params: Vec::new(),
+                    options_button: None,
+                    idle: false,
+                })])
+            });
+            let registries = AppEffectRegistries {
+                definitions: Arc::new(bae_app::Registry::default()),
+                effects: Arc::new(bae_app::Registry::default()),
+            };
+            let notices = Notices::default();
+            let (pending, registering) = bae_app::PendingRegistrations::start();
+            let (done, there) = std::thread::scope(|scope| {
+                let scan = scope.spawn(|| {
+                    first_with(
+                        &registries,
+                        &notices,
+                        &runner,
+                        &CacheFile::new(root.join("cache/aex-plugins.json")),
+                        scan(std::slice::from_ref(&folder)),
+                        registering,
+                        describe,
+                    )
+                });
+                pending.settled();
+                let there = registries.definitions.snapshot().iter().count();
+                go_on.store(true, Ordering::SeqCst);
+                (scan.join().unwrap(), there)
+            });
+            let mut reads = reads.lock().clone();
+            reads.sort_unstable();
+            assert_eq!(done.problems.len(), 1, "{:?}", done.problems);
+            assert_eq!(NotLoaded::of(&done.problems[0]), Some(NotLoaded::Silent));
+            (reads, there, notices.take())
         };
-        let done = first_with(
-            &registries,
-            &notices,
-            &runner,
-            &CacheFile::new(root.join("cache/aex-plugins.json")),
-            scan(std::slice::from_ref(&folder)),
-            bae_app::PendingRegistrations::start().1,
-            describe,
-        );
-        assert_eq!(stuck_reads.load(Ordering::SeqCst), 1);
-        assert_eq!(done.effects, 1, "{:?}", done.problems);
-        assert!(
-            done.problems
-                .iter()
-                .any(|p| p.contains("did not answer") && p.ends_with("(1 of 3)")),
-            "{:?}",
-            done.problems
-        );
-        let posted = notices.take();
+        let (reads, there, posted) = start(false);
+        assert_eq!((reads, there), (vec!["Fine".into(), "Stuck".into()], 1));
         assert_eq!(posted.len(), 1);
         assert_eq!(posted[0].plugin, "Stuck.plugin");
+        // A new one that comes after it by its name is there before.
+        put("Zoom");
+        let (reads, there, posted) = start(true);
+        assert_eq!((reads, there), (vec!["Stuck".into(), "Zoom".into()], 2));
+        assert_eq!(posted, Vec::new());
+        // Not given up after three of them, nor waited for.
+        for _ in 0..3 {
+            let (reads, there, posted) = start(true);
+            assert_eq!((reads, there), (vec!["Stuck".to_owned()], 2));
+            assert_eq!(posted, Vec::new());
+        }
+        // As a file it was not known before it is waited for again.
+        std::fs::write(folder.join("Stuck.plugin/Contents/PkgInfo"), "eFKTFXTC").unwrap();
+        let bundle = std::fs::File::open(folder.join("Stuck.plugin")).unwrap();
+        bundle
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        let (_, _, posted) = start(false);
+        assert_eq!(posted.len(), 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1523,6 +1728,7 @@ mod tests {
                     times: CRASHES_BEFORE_GIVING_UP,
                 },
             )]),
+            silent: BTreeMap::new(),
             blocked: BTreeMap::new(),
             general: BTreeMap::new(),
         };
@@ -1775,6 +1981,7 @@ mod tests {
                 Some(N::Runner),
             ),
             (format!("X.aex: {NO_CODE}: Glow"), Some(N::OtherComputer)),
+            (LEADS_NOWHERE.into(), Some(N::LeadsNowhere)),
             ("X.aex: GLOBAL_SETUP failed (512)".into(), Some(N::Closed)),
             (
                 "X.aex: GLOBAL_SETUP failed (513): No licence.".into(),
@@ -2049,6 +2256,29 @@ mod tests {
         start(describe);
         assert_eq!(reads.load(Ordering::SeqCst), 1);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A command reads the plug-ins its project needs: not those of effects BAE has itself, but
+    /// for the ones that are used all the same.
+    #[test]
+    fn an_effect_of_baes_own_needs_no_plug_in() {
+        let of = |plugin: Option<&str>| bae_model::EffectDef {
+            match_name: "It".into(),
+            name: "It".into(),
+            category: String::new(),
+            plugin: plugin.map(|id| bae_model::effect::PluginRef {
+                id: id.into(),
+                version: String::new(),
+            }),
+            params: Vec::new(),
+            thread_safe: true,
+            gpu: true,
+        };
+        assert!(is_needed("It", None));
+        assert!(!is_needed("It", Some(&of(None))));
+        assert!(!is_needed("It", Some(&of(Some("org.bae.other")))));
+        assert!(is_needed("It", Some(&of(Some(OWNER)))));
+        assert!(is_needed(PLUGIN_FIRST[0], Some(&of(None))));
     }
 
     /// macOS lets a downloaded file run once the user allowed it (0x40).

@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bae_ui::action::ids;
 use bae_ui::menu::{APP_MENU, MenuContext, MenuEntry, MenuItemSpec, MenuPos, MenuTree};
@@ -129,6 +130,26 @@ pub fn key_equivalent_modifiers() -> Option<egui::Modifiers> {
 #[cfg(not(target_os = "macos"))]
 pub fn key_equivalent_modifiers() -> Option<egui::Modifiers> {
     None
+}
+
+/// Items picked that the shell has not heard of yet: the system says it at once, the event
+/// loop a little later.
+static ON_THE_WAY: AtomicUsize = AtomicUsize::new(0);
+
+/// An item was picked: its event is sent.
+pub fn picked() {
+    ON_THE_WAY.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The event of an item that was picked is here.
+pub fn arrived() {
+    ON_THE_WAY.fetch_sub(1, Ordering::Relaxed);
+}
+
+/// Whether the event of one is still to come.
+#[cfg(any(target_os = "macos", windows))]
+pub fn on_the_way() -> bool {
+    ON_THE_WAY.load(Ordering::Relaxed) > 0
 }
 
 /// The key press to hand to the UI instead of running the item: its key
@@ -772,9 +793,12 @@ impl AppMenu {
                 }
             }
             let label = c.spec.label(&cx);
-            if label.is_some() && label != c.label {
-                c.item
-                    .set_text(&native_text(label.as_deref().unwrap_or_default()));
+            if label != c.label {
+                // (Without one it has its own title, again too.)
+                c.item.set_text(&match &label {
+                    Some(label) => native_text(label),
+                    None => menu_text(c.spec.display_title(), c.spec.mnemonic),
+                });
                 c.label = label;
             }
             if keys_changed {

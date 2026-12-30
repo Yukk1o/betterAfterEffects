@@ -78,8 +78,8 @@ fn is_started(known: Option<&Known>, runner: (u64, u64)) -> bool {
 struct Bae {
     /// Its main window ([`tell`]), once it is there.
     owner: Option<usize>,
-    /// What `now` was made of: in front, the active comp's id, the project's stamp.
-    of: Option<(bool, Option<u32>, u64)>,
+    /// What `now` was made of: in front, the active comp's id, the project's stamp, in Chinese.
+    of: Option<(bool, Option<u32>, u64, bool)>,
     now: Now,
     residents: Vec<(u64, Resident)>,
 }
@@ -91,6 +91,7 @@ static BAE: Mutex<Bae> = Mutex::new(Bae {
         front: false,
         active_comp: None,
         stamp: 0,
+        chinese: false,
     },
     residents: Vec::new(),
 });
@@ -112,7 +113,8 @@ pub fn tell(owner: usize, front: bool, active_comp: Option<&CompFacts>, stamp: u
         SAID.store(true, Ordering::Relaxed);
         THERE.notify_all();
     }
-    let of = Some((front, active_comp.map(|c| c.ae_id), stamp));
+    let chinese = bae_i18n::lang() == bae_i18n::Lang::Zh;
+    let of = Some((front, active_comp.map(|c| c.ae_id), stamp, chinese));
     if bae.of == of {
         return;
     }
@@ -121,6 +123,7 @@ pub fn tell(owner: usize, front: bool, active_comp: Option<&CompFacts>, stamp: u
         front,
         active_comp: active_comp.map(|c| comp_info(c, 1.0)),
         stamp,
+        chinese,
     };
     for (_, resident) in &bae.residents {
         resident.tell(bae.now.clone());

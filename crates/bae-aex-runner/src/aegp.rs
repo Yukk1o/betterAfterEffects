@@ -659,6 +659,8 @@ unsafe fn tell<T>(to: *mut T, value: T) -> ae::A_Err {
 macro_rules! slot {
     ($f:expr, $ty:ty) => {{
         let f: $ty = $f;
+        #[cfg(test)]
+        crate::shape::put::<$ty>(f as *const () as usize);
         // SAFETY: the slot is called with this function's signature; the
         // table only stores it.
         unsafe { std::mem::transmute::<$ty, Stub>(f) }
@@ -1134,11 +1136,23 @@ fn own(name: &[u8], version: i32) -> Option<*const c_void> {
             (&raw const *render::OPTIONS_SUITE2).cast()
         }
         n if n == ae::kAEGPRenderOptionsSuite => comp_frame::options_suite(version)?,
+        n if n == ae::kAEGPRenderSuite && v(ae::kAEGPRenderSuiteVersion1) => {
+            (&raw const *render::RENDER_SUITE1).cast()
+        }
+        n if n == ae::kAEGPRenderSuite && v(ae::kAEGPRenderSuiteVersion2) => {
+            (&raw const *render::RENDER_SUITE2).cast()
+        }
+        n if n == ae::kAEGPRenderSuite && v(ae::kAEGPRenderSuiteVersion3) => {
+            (&raw const *render::RENDER_SUITE3).cast()
+        }
         n if n == ae::kAEGPRenderSuite && v(ae::kAEGPRenderSuiteVersion4) => {
             (&raw const *render::RENDER_SUITE4).cast()
         }
         n if n == ae::kAEGPRenderSuite && v(ae::kAEGPRenderSuiteVersion5) => {
             (&raw const *render::RENDER_SUITE5).cast()
+        }
+        n if n == ae::kAEGPWorldSuite && v(ae::kAEGPWorldSuiteVersion1) => {
+            (&raw const *render::WORLD_SUITE1).cast()
         }
         n if n == ae::kAEGPWorldSuite && v(ae::kAEGPWorldSuiteVersion2) => {
             (&raw const *render::WORLD_SUITE2).cast()
@@ -1307,9 +1321,9 @@ unsafe extern "C" fn layer_masked_bounds(
         }
         (Some(when), Some(out)) => {
             // SAFETY: called while the plug-in runs a command or an idle hook.
-            let frame = unsafe { running() }.and_then(|c| c.frame.as_ref());
+            let frame = unsafe { running() }.and_then(|c| c.frame.as_mut());
             let own = frame.filter(|f| f.when.layer.id == when.layer.id);
-            let masked = own.and_then(|f| masks_bounds(&f.masks));
+            let masked = own.and_then(|f| masks_bounds(&masks::of_layer(f)));
             let [left, top, right, bottom] = masked.unwrap_or(when.layer.bounds);
             *out = ae::A_FloatRect {
                 left,
@@ -1389,7 +1403,7 @@ unsafe extern "C" fn layer_object_type(
                 let _ = layers::sent(layer);
             }
             *out = match when.layer.kind {
-                LayerKind::Av => ae::AEGP_ObjectType_AV,
+                LayerKind::Av | LayerKind::Sound => ae::AEGP_ObjectType_AV,
                 LayerKind::Text => ae::AEGP_ObjectType_TEXT,
                 LayerKind::Shape => ae::AEGP_ObjectType_VECTOR,
                 LayerKind::Model => ae::AEGP_ObjectType_3D_MODEL,
@@ -1659,6 +1673,7 @@ unsafe extern "C" fn installed_name<const WHICH: usize>(
     let bytes = match WHICH {
         // (A match name is UTF-8, the others the system's text.)
         0 => names[0].clone().into_bytes(),
+        _ if is_chinese() => crate::host::chinese_name(names, WHICH, most),
         _ => crate::host::platform_text_in(&names[WHICH], most),
     };
     let n = bytes.len().min(most - 1);
@@ -3526,15 +3541,30 @@ fn app_suite(version: i32) -> Option<*const c_void> {
     )
 }
 
+/// The interface is in Chinese, and this is a plug-in that stays: it is told so as AE's
+/// Chinese version (26.2.1) does. Others speak English, whatever BAE's language.
+static CHINESE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn in_chinese(is: bool) {
+    CHINESE.store(is, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn is_chinese() -> bool {
+    CHINESE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// PF_AppGetLanguage: BAE's plug-ins speak English (BAE keeps its own
-/// writing for what a plug-in shows), as AE in English says `en_US`.
+/// writing for what a plug-in shows), as AE in English says `en_US`; those
+/// that stay BAE's language ([`in_chinese`]). It is also how a plug-in knows
+/// what the names of effects are written in.
 unsafe extern "C" fn app_language(tag: *mut std::ffi::c_char) -> ae::PF_Err {
     if tag.is_null() {
         return bad();
     }
-    let en = b"en_US\0";
+    let tag = tag.cast::<u8>();
+    let is = if is_chinese() { b"zh_CN\0" } else { b"en_US\0" };
     // SAFETY: the plug-in's buffer of PF_APP_LANG_TAG_SIZE (6) bytes.
-    unsafe { std::ptr::copy_nonoverlapping(en.as_ptr().cast(), tag, en.len()) };
+    unsafe { std::ptr::copy_nonoverlapping(is.as_ptr(), tag, is.len()) };
     ae::PF_Err_NONE as ae::PF_Err
 }
 

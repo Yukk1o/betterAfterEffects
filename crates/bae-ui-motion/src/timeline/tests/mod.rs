@@ -30,6 +30,8 @@ struct H {
     painted_text: Option<Vec<(String, Rect)>>,
     /// The lines painted down, if [`Self::painted_text`] is wanted.
     painted_lines: Vec<(Rect, egui::Color32)>,
+    /// The filled rectangles, likewise.
+    painted_fills: Vec<(Rect, egui::Color32)>,
     /// The meshes painted, and what each is clipped to, if wanted.
     painted_meshes: Option<Vec<(Rect, egui::Mesh)>>,
 }
@@ -54,6 +56,7 @@ impl H {
             tessellate: false,
             painted_text: None,
             painted_lines: Vec::new(),
+            painted_fills: Vec::new(),
             painted_meshes: None,
         };
         h.comp = path(
@@ -149,6 +152,11 @@ impl H {
             }
             self.painted_lines.clear();
             (out.shapes.iter()).for_each(|s| down(&s.shape, &mut self.painted_lines));
+            let fills = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some((r.rect, r.fill)),
+                _ => None,
+            });
+            self.painted_fills = fills.collect();
             text.clear();
             for s in &out.shapes {
                 collect(&s.shape, text);
@@ -484,12 +492,15 @@ mod marquee;
 mod mask_row;
 mod multi_edit;
 mod nested_times;
+mod no_comp;
 mod numbers;
 mod outline;
 mod preview;
 mod reveal;
+mod reveal_keys;
 mod search;
 mod sound;
 mod switches;
 mod system_menus;
+mod toggle_keys;
 mod work_area;

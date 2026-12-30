@@ -435,7 +435,7 @@ fn what_suites_nobody_has_cost() {
         began.elapsed()
     };
     let new = |files: Vec<(PathBuf, Option<Vec<String>>)>| {
-        Arc::new(General::new(files, Box::new(Vec::new)))
+        Arc::new(General::new(files, Box::new(|_| Vec::new())))
     };
     let none = new(Vec::new());
     time(false, &none);

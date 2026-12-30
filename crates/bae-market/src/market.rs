@@ -9,6 +9,7 @@ use bae_platform::AppDirs;
 use bae_platform::links::REPOSITORY;
 use bae_platform::settings::write_atomic;
 use bae_plugin::PluginManifest;
+use bae_plugin::advice::same_major;
 use bae_plugin::manifest::MANIFEST_FILE;
 use bae_update::signature::{from_hex, measure};
 use bae_update::{Problem as Fetching, fetch, unpack};
@@ -38,6 +39,9 @@ const KEYS: &[&str] = &["ca7694e2aafeef31e834a140ec40393b061ed6a30a1d4c5ac39f20f
 const LARGEST_CATALOG: u64 = 8 << 20;
 const LARGEST_PICTURE: u64 = 2 << 20;
 
+/// What BAE's own catalog is called where it is written down what came from it.
+pub(crate) const OURS: &str = "bae";
+
 /// Where a catalog comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
@@ -61,7 +65,7 @@ impl Source {
         };
         let key = |key: &&str| from_hex(key)?.try_into().ok();
         Self {
-            name: "bae".into(),
+            name: OURS.into(),
             addresses,
             keys: keys.iter().filter_map(key).collect(),
             github: "https://github.com".into(),
@@ -135,13 +139,21 @@ impl Update {
     }
 }
 
-/// Whether `new` draws what `old` did, by their numbers.
-fn same_major(old: &semver::Version, new: &semver::Version) -> bool {
-    let first = |v: &semver::Version| match v.major {
-        0 => (0, v.minor),
-        major => (major, 0),
-    };
-    first(old) == first(new)
+/// The pictures the plug-in in `folder` shows in the market, and what is in them.
+fn pictures_in(folder: &Path) -> Vec<(PathBuf, String)> {
+    let manifest = fs::read_to_string(folder.join(MANIFEST_FILE)).ok();
+    let manifest = manifest.and_then(|text| PluginManifest::parse(&text).ok());
+    let about = manifest.and_then(|manifest| manifest.market);
+    let pictures = about
+        .iter()
+        .flat_map(|a| a.cover.iter().chain(&a.screenshots));
+    let found = pictures.filter_map(|picture| {
+        let parts = picture.split('/');
+        let picture = parts.fold(folder.to_owned(), |path, part| path.join(part));
+        let (_, sha256) = measure(&picture).ok()?;
+        Some((picture, sha256))
+    });
+    found.collect()
 }
 
 /// Where a newer version comes from: the place the installed one is from, no other.
@@ -311,8 +323,8 @@ impl Market {
         Ok(to)
     }
 
-    /// The pictures of what came with BAE are in its packages: they are put where fetched ones are,
-    /// by what is in them, all of them once.
+    /// The pictures of what came with BAE are in its packages, or in the folders of what is built
+    /// in: they are put where fetched ones are, by what is in them, all of them once.
     fn unpack_pictures(&self) {
         let Some(shipped) = &self.shipped else {
             return;
@@ -327,20 +339,21 @@ impl Market {
                 if let Err(error) = done {
                     tracing::info!("{}: {error}", package.path().display());
                 }
-                let manifest = fs::read_to_string(coming.join(MANIFEST_FILE)).ok();
-                let manifest = manifest.and_then(|text| PluginManifest::parse(&text).ok());
-                let about = manifest.and_then(|manifest| manifest.market);
-                let pictures = about
-                    .iter()
-                    .flat_map(|a| a.cover.iter().chain(&a.screenshots));
-                for picture in pictures {
-                    let parts = picture.split('/');
-                    let picture = parts.fold(coming.clone(), |path, part| path.join(part));
-                    if let Ok((_, sha256)) = measure(&picture) {
-                        let _ = fs::rename(picture, folder.join(sha256));
-                    }
+                for (picture, sha256) in pictures_in(&coming) {
+                    let _ = fs::rename(picture, folder.join(sha256));
                 }
                 let _ = fs::remove_dir_all(&coming);
+            }
+            for plugin in self.store.built_in_folders() {
+                for (picture, sha256) in pictures_in(&plugin) {
+                    let coming = passing(&folder, COMING);
+                    let done = fs::create_dir_all(&folder)
+                        .and_then(|()| fs::copy(picture, &coming))
+                        .and_then(|_| fs::rename(&coming, folder.join(sha256)));
+                    if let Err(error) = done {
+                        tracing::info!("{}: {error}", plugin.display());
+                    }
+                }
             }
         });
     }
@@ -409,7 +422,7 @@ impl Market {
             let from_here = match &installed.record.origin {
                 // (It came from its repository before that was in the market.)
                 Origin::GitHub { repository, .. } => catalog.has_from(installed.id(), repository),
-                origin => *origin == ours,
+                origin => *origin == ours || installed.built_in,
             };
             let listing = catalog.get(installed.id()).filter(|_| from_here)?;
             let now = &installed.record.version;

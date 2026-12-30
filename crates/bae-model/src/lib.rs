@@ -20,6 +20,7 @@ mod cold_sort;
 mod command;
 pub mod commands;
 pub mod compose;
+mod crossed;
 pub mod data;
 pub mod durable;
 pub mod effect;
@@ -55,10 +56,11 @@ pub use child_order::Place;
 pub use cold_sort::{ColdCollect, ColdSort};
 pub use command::{
     BY_ITSELF, Command, CommandError, CommandInfo, CommandOutput, CommandRegistry, DynCommand,
-    PREVIEW, ParamsSchema, UNDO_GROUP, UNDO_LABEL, schema_in, take_by_itself, take_preview,
-    take_undo_group, take_undo_label,
+    PREVIEW, ParamsSchema, UNDO_GROUP, UNDO_LABEL, after_each_command, schema_in, take_by_itself,
+    take_preview, take_undo_group, take_undo_label,
 };
 pub use compose::{Opinion, PrimView};
+pub use crossed::{name_literals, rename_literals};
 pub use effect::{
     EffectDef, EffectParamDef, EffectRegistry, EffectStatus, ParamFlags, ParamKind, PluginRef,
 };
