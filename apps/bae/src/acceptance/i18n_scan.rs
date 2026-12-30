@@ -65,7 +65,7 @@ pub(super) const ALLOWED: &[&str] = &[
     // And where it is on the web.
     "GitHub",
     "FELIXDAD",
-    "betterAfterEffects",
+    "BetterEffects",
     "video",
     "BV1cbSGz1EgS",
     "QQ",

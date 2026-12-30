@@ -396,6 +396,10 @@ pub(crate) const ZH: &[(&str, &str)] = &[
         "AE does not let scripts read this value (curves, levels…)",
         "AE 不允许脚本读取这个值（曲线、色阶等）",
     ),
+    (
+        "BAE does not hear this expression yet: the sound is as loud as without it",
+        "音量上的表达式 BAE 暂时听不到：声音和没有这个表达式时一样大",
+    ),
     ("property path too long to export", "属性路径太长，没有导出"),
     (
         "the expression had an error in AE",

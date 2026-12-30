@@ -196,7 +196,8 @@ pub(super) fn related(
 }
 
 /// AEGP_GetActiveLayer: the active comp's selected layer when exactly one
-/// is selected, otherwise null. A command answers null: its output must
+/// is selected, otherwise null; for a plug-in that stays the first of several
+/// ([`super::idle_effects`]). A command answers null: its output must
 /// not depend on the selection (AE's answer with no single layer selected,
 /// as in aerender).
 unsafe extern "C" fn active_layer(out: *mut ae::AEGP_LayerH) -> ae::A_Err {
@@ -212,11 +213,21 @@ unsafe extern "C" fn active_layer(out: *mut ae::AEGP_LayerH) -> ae::A_Err {
         // SAFETY: the plug-in's out value.
         return unsafe { give(Ok(own), out) };
     }
-    let expr = "(function (c) { if (!(c instanceof CompItem)) return null; \
-                var s = c.selectedLayers; return s.length === 1 ? s[0] : null; })\
-                (app.project.activeItem)";
+    let first = match super::idle_effects::leads() {
+        true => super::idle_effects::FIRST_OF_SEVERAL,
+        false => "null",
+    };
+    let expr = format!(
+        "(function (c) {{ if (!(c instanceof CompItem)) return null; \
+         var s = c.selectedLayers; return s.length === 1 ? s[0] : {first}; }})\
+         (app.project.activeItem)"
+    );
+    let layer = layer_handle(None, &expr);
+    if let Ok(layer) = layer {
+        super::idle_effects::given(layer);
+    }
     // SAFETY: the plug-in's out value.
-    unsafe { give(layer_handle(None, expr), out) }
+    unsafe { give(layer, out) }
 }
 
 /// AEGP_GetLayerSourceItemID: 0 for layers without a source.

@@ -942,6 +942,18 @@ pub(crate) fn place(
     Ok(())
 }
 
+/// Moves a layer in its comp. The out point moves too, past the comp's end if
+/// need be (AE); a layer that ended with the comp gets an out point of its own.
+fn move_in_time(
+    tx: &mut Transaction<'_>,
+    layer: &PrimPath,
+    delta: Time,
+) -> Result<(), CommandError> {
+    let t = query::stored_timing(tx.stage(), layer);
+    let [start, from, to] = [t.start_time, t.in_point, t.out_point].map(|t| t + delta);
+    place(tx, layer, start, from, to)
+}
+
 fn source_of(stage: &Stage, layer: &PrimPath) -> Option<PrimPath> {
     stage
         .prim(layer)
@@ -1140,16 +1152,7 @@ impl Command for PasteLayers {
         {
             let delta = at - first;
             for l in &paths {
-                let t = query::layer_timing(tx.stage(), l);
-                let has_out = tx
-                    .stage()
-                    .prim(l)
-                    .is_some_and(|v| v.value("out_point").is_some());
-                set(tx, l, "start_time", Value::Time(t.start_time + delta))?;
-                set(tx, l, "in_point", Value::Time(t.in_point + delta))?;
-                if has_out {
-                    set(tx, l, "out_point", Value::Time(t.out_point + delta))?;
-                }
+                move_in_time(tx, l, delta)?;
             }
         }
         Ok(LayersOutput { paths })
@@ -1491,13 +1494,8 @@ impl Command for ShiftLayers {
         if p.delta == Time::ZERO {
             return Ok(());
         }
-        // The out point moves too, past the comp's end if need be (AE); a
-        // layer that ended with the comp gets an out point of its own.
         for l in &p.layers {
-            let t = query::stored_timing(tx.stage(), l);
-            set(tx, l, "start_time", Value::Time(t.start_time + p.delta))?;
-            set(tx, l, "in_point", Value::Time(t.in_point + p.delta))?;
-            set(tx, l, "out_point", Value::Time(t.out_point + p.delta))?;
+            move_in_time(tx, l, p.delta)?;
         }
         Ok(())
     }
@@ -1565,16 +1563,7 @@ impl Command for SequenceLayers {
             let (start, _) = span(tx, next);
             let delta = end - overlap - start;
             if delta != Time::ZERO {
-                let t = query::layer_timing(tx.stage(), next);
-                let has_out = tx
-                    .stage()
-                    .prim(next)
-                    .is_some_and(|v| v.value("out_point").is_some());
-                set(tx, next, "start_time", Value::Time(t.start_time + delta))?;
-                set(tx, next, "in_point", Value::Time(t.in_point + delta))?;
-                if has_out {
-                    set(tx, next, "out_point", Value::Time(t.out_point + delta))?;
-                }
+                move_in_time(tx, next, delta)?;
             }
             if overlap == Time::ZERO || p.transition == SequenceTransition::Off {
                 continue;
@@ -1901,7 +1890,10 @@ impl Command for SetLayerAttr {
             if i < given || was.as_ref() != Some(&p.value) {
                 set(tx, l, &p.attr, p.value.clone())?;
             }
-            if p.attr == "collapse_transformation" {
+            if matches!(
+                p.attr.as_str(),
+                "collapse_transformation" | "adjustment_layer"
+            ) {
                 crate::source_size::collapsed(tx, l, in_comp)?;
             }
             if matches!(p.attr.as_str(), "enabled" | "audio_enabled") && on == Some(false) {

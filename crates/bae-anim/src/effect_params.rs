@@ -49,6 +49,13 @@ pub trait EffectParams: Send + Sync {
         let _ = match_name;
         Vec::new()
     }
+    /// The parameters of effect `match_name` that are a layer, by id: in an expression they are
+    /// that layer, not a property (AE 26.2.1). With each, whether one an instance does not
+    /// store is the layer the effect is on; else it is none.
+    fn layers(&self, match_name: &str) -> Vec<(u32, bool)> {
+        let _ = match_name;
+        Vec::new()
+    }
     /// The least and the greatest value of a parameter that has them
     /// ([`bae_model::ParamKind::range`]): what lies between its keyframes and
     /// what an expression gives are brought into this range.

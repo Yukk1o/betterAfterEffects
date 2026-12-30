@@ -1137,6 +1137,11 @@ impl BaeMcpServer {
         if !adjusted.is_empty() {
             reply["adjusted"] = json!(adjusted);
         }
+        let told = outcome.event.notes.iter().filter_map(|n| n.told());
+        let told: Vec<String> = told.take(20).collect();
+        if !told.is_empty() {
+            reply["notes"] = json!(told);
+        }
         if let Some(saved) = self.autosave(ws) {
             reply["saved"] = saved;
         }

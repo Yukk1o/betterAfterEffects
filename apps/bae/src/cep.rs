@@ -4,7 +4,7 @@
 //! extension's page there in the system WebView and answers the page.
 
 use bae_model::ColdSort as _;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -145,6 +145,9 @@ pub struct Drawn {
     pub chosen: Vec<(PanelId, String, String)>,
 }
 
+/// What a panel shows whose page is not opened any more.
+pub const ENDED: &str = "The page of this panel ended by itself several times and is not opened again. Close the panel and open it to try once more.";
+
 /// Between the CEP panels and the shell (an app resource): what the panels
 /// drew in the frame, and the flyout menus their pages set.
 #[derive(Debug, Default)]
@@ -158,9 +161,20 @@ pub struct Frame {
     /// The open modal dialog of a `ModalDialog` extension: its panel id (the
     /// extension's key) and content size.
     modal: Mutex<Option<(PanelId, egui::Vec2)>>,
+    /// The panels whose pages ended again and again: they are not opened any more.
+    ended: Mutex<HashSet<PanelId>>,
 }
 
 impl Frame {
+    /// The pages of `panels` ended again and again: these say so until they are closed (are
+    /// not among the `open` ones).
+    #[cfg(windows)]
+    pub fn set_ended(&self, panels: Vec<PanelId>, open: &[PanelId]) {
+        let mut ended = self.ended.lock().unwrap();
+        ended.extend(panels);
+        ended.retain(|panel| open.contains(panel));
+    }
+
     /// This frame's, emptying it for the next.
     pub fn take(&self) -> Drawn {
         std::mem::take(&mut self.drawn.lock().unwrap())
@@ -558,6 +572,10 @@ impl Panel for CepPanel {
                     .request_repaint_after(std::time::Duration::from_millis(100));
                 return;
             }
+        }
+        if self.frame.ended.lock().unwrap().contains(cx.panel) {
+            ui.add(egui::Label::new(tr(ENDED)).wrap());
+            return;
         }
         let rect = ui.available_rect_before_wrap();
         if let Some(size) = self.frame.resize.lock().unwrap().remove(cx.panel) {

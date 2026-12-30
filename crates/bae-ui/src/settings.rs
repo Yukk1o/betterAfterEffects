@@ -12,8 +12,10 @@
 //! drawn disabled.
 
 mod expression_preview;
+mod memory_bar;
 mod skins;
 
+pub use memory_bar::MemoryBar;
 pub use skins::{EXPORT_SKIN, IMPORT_SKIN};
 
 use bae_prefs::schema::{self, Item, Kind, PAGES, Pref, Style};
@@ -42,6 +44,8 @@ const CONTENT_GAP: f32 = 8.0;
 /// Width of OK, Cancel, Previous and Next (wider for longer texts).
 const BUTTON_W: f32 = 62.0;
 const BUTTON_GAP: f32 = 8.0;
+/// The dropdowns of Memory & CPU ▸ Performance.
+const CHOICE_W: f32 = 240.0;
 
 /// Several AE 26 group titles stay in English in the Chinese Preferences dialog.
 fn tr(en: &str) -> &str {
@@ -55,6 +59,11 @@ fn tr(en: &str) -> &str {
         return en;
     }
     crate::i18n::tr(en)
+}
+
+/// A label of the dialog in the UI language.
+pub fn text(en: &str) -> &str {
+    tr(en)
 }
 
 /// Window title: "Preferences" on both platforms. On macOS the app menu item reads
@@ -347,13 +356,23 @@ pub struct Note {
     pub path: String,
 }
 
+/// Memory & CPU ▸ Performance Level.
+#[derive(Clone, Copy)]
+pub struct Levels {
+    /// The level Automatic is on this computer, as the preference has it.
+    pub automatic: &'static str,
+    /// What a level decides here ([`bae_prefs::keys::LEVEL_DETAILS`]).
+    pub details: fn(&str) -> Vec<(&'static str, Value)>,
+}
+
 /// The Preferences window.
 #[derive(Default)]
 pub struct SettingsDialog {
     installed_ram: Option<u64>,
-    /// The GPU memory budget the system gives BAE and the card's own memory
-    /// (Memory & CPU ▸ GPU Memory).
-    gpu_memory: Option<(u64, u64)>,
+    /// Memory & CPU ▸ GPU Memory.
+    memory_bar: MemoryBar,
+    /// The [`Item::Fold`]s that are open, by title.
+    open_folds: Vec<&'static str>,
     cache_root: Option<std::path::PathBuf>,
     open: bool,
     confirm_reset: bool,
@@ -367,6 +386,10 @@ pub struct SettingsDialog {
     audio_device: String,
     system_output: String,
     audio_outputs: std::sync::Arc<[(String, String)]>,
+    levels: Option<Levels>,
+    /// The graphics cards of this computer, and the one in use.
+    graphics_cards: Vec<String>,
+    graphics_card: String,
     audio_channels: u16,
     audio_rate: u32,
     audio_buffer_ms: Option<f64>,
@@ -435,6 +458,13 @@ impl SettingsDialog {
     pub fn with_about(mut self, page: HostPage) -> Self {
         self.about = Some(page);
         self
+    }
+
+    /// The names of this computer's graphics cards, and that of the one BAE draws with (set
+    /// before [`Self::open`]).
+    pub fn set_graphics_cards(&mut self, cards: Vec<String>, used: &str) {
+        self.graphics_cards = cards;
+        used.clone_into(&mut self.graphics_card);
     }
 
     /// Buttons the host handles from [`Self::take_requests`]; every other button
@@ -509,11 +539,25 @@ impl SettingsDialog {
         self
     }
 
-    /// The GPU memory budget the system gives BAE and the graphics card's
-    /// own memory, in bytes (known once the GPU is in use; set before
-    /// [`Self::open`]).
-    pub fn set_gpu_memory(&mut self, budget_and_total: Option<(u64, u64)>) {
-        self.gpu_memory = budget_and_total;
+    /// Known once the GPU is in use; set before [`Self::open`].
+    pub fn set_levels(&mut self, levels: Levels) {
+        self.levels = Some(levels);
+    }
+
+    /// The details show what the level stands for, not what somebody once set.
+    fn show_level(&mut self) {
+        let level = self.draft.str(bae_prefs::keys::PERFORMANCE_LEVEL);
+        if let Some(levels) = self.levels
+            && level != "custom"
+        {
+            let details = (levels.details)(level);
+            self.draft.show_level(&details);
+        }
+    }
+
+    /// Who has the graphics memory now.
+    pub fn set_memory_bar(&mut self, bar: MemoryBar) {
+        self.memory_bar = bar;
     }
 
     /// Opens on `page` (an id like `grids_guides`; unknown or `None`: the first
@@ -527,6 +571,7 @@ impl SettingsDialog {
         if let Some(total) = self.installed_ram {
             self.draft.set_installed_ram(total);
         }
+        self.show_level();
         self.open = true;
         self.confirm_reset = false;
         self.save_theme_name = None;
@@ -558,6 +603,9 @@ impl SettingsDialog {
             self.display_changed |= visual_setting(key);
             if key == "disk.disk_cache_folder" {
                 self.request_disk_measurement();
+            }
+            if key == bae_prefs::keys::PERFORMANCE_LEVEL {
+                self.show_level();
             }
         }
     }
@@ -790,7 +838,12 @@ impl SettingsDialog {
     /// `items` with the labels of their fields right-aligned in one column.
     fn aligned(&mut self, ui: &mut Ui, items: &'static [Item]) {
         let widest = |ui: &Ui, label: fn(&'static Item) -> Option<&'static str>| {
-            items.iter().filter_map(label).fold(0.0_f32, |width, text| {
+            // (What is shut away lines up with the rest once it is open.)
+            let all = items.iter().flat_map(|item| match item {
+                Item::Fold(_, inside) => inside.iter(),
+                item => std::slice::from_ref(item).iter(),
+            });
+            all.filter_map(label).fold(0.0_f32, |width, text| {
                 let font = crate::theme::body();
                 let galley = ui
                     .painter()
@@ -852,7 +905,13 @@ impl SettingsDialog {
                             dialog::at_x(ui, half);
                             self.column = self.second;
                         }
-                        self.item(ui, item);
+                        match item {
+                            // A word on what is before it.
+                            Item::Info(note, "") if i > 0 => {
+                                ui.label(RichText::new(tr(note)).color(color::TEXT_DIM));
+                            }
+                            item => self.item(ui, item),
+                        }
                         // Only the row's first label is in the column.
                         self.column = 0.0;
                         ui.add_space(10.0);
@@ -873,6 +932,24 @@ impl SettingsDialog {
                     dialog::group(ui, tr(title), |ui| self.aligned(ui, list));
                 });
                 ui.add_space(8.0);
+            }
+            Item::Fold(title, list) => {
+                let mut open = self.open_folds.contains(title);
+                let shut = !open;
+                ui.horizontal(|ui| {
+                    let text = crate::form::label_to(ui, self.column, tr(title));
+                    let text = ui.interact(text.rect, text.id.with("open"), egui::Sense::click());
+                    widgets::disclosure(ui, &mut open);
+                    open ^= text.clicked();
+                });
+                match (shut, open) {
+                    (true, true) => self.open_folds.push(*title),
+                    (false, false) => self.open_folds.retain(|open| open != title),
+                    _ => {}
+                }
+                if open {
+                    self.items(ui, list);
+                }
             }
             Item::Button(id, _) if self.left_out.iter().any(|out| out == id) => {}
             Item::Button(id, label) => {
@@ -923,11 +1000,6 @@ impl SettingsDialog {
                                     << 30,
                             )
                         }),
-                        "<GpuMemoryForBAE> GB" => self.gpu_memory.map(|(budget, _)| {
-                            budget / 100
-                                * self.draft.int("memory_cpu.max_gpu_memory_percent").max(0) as u64
-                        }),
-                        "<GpuMemoryTotal> GB" => self.gpu_memory.map(|(_, total)| total),
                         _ => None,
                     };
                     let formatted;
@@ -988,6 +1060,9 @@ impl SettingsDialog {
             Item::Preview("about") => {
                 let pressed = self.about.as_mut().and_then(|draw| draw(ui));
                 self.requests.extend(pressed.map(str::to_owned));
+            }
+            Item::Preview("graphics_memory") => {
+                memory_bar::row(ui, self.column, &self.memory_bar);
             }
             Item::Preview(_) => expression_preview::show(ui, &self.draft),
             Item::When(w, item) => {
@@ -1107,14 +1182,19 @@ impl SettingsDialog {
         let adobe = p.key != bae_prefs::keys::COLOR_THEME
             || self.draft.str(bae_prefs::keys::SKIN) == crate::skin::ADOBE;
         let enabled = !p.unsupported && self.draft.enabled(p) && adobe;
-        dialog::enabled_ui(ui, enabled, |ui| {
-            line(ui, tall_kind(&p.kind), |ui| {
-                if p.indent {
-                    ui.add_space(18.0);
-                }
-                self.control(ui, p)
+        let row = ui.scope(|ui| {
+            dialog::enabled_ui(ui, enabled, |ui| {
+                line(ui, tall_kind(&p.kind), |ui| {
+                    if p.indent {
+                        ui.add_space(18.0);
+                    }
+                    self.control(ui, p)
+                });
             });
         });
+        if !p.hint.is_empty() {
+            row.response.on_hover_text(tr(p.hint));
+        }
     }
 
     fn control(&mut self, ui: &mut Ui, p: &'static Pref) {
@@ -1229,6 +1309,35 @@ impl SettingsDialog {
                     self.set(p.key, choices[selected].0.to_owned());
                 }
             }
+            Kind::GraphicsCard => {
+                self.label(ui, shown);
+                let current = draft.str(p.key);
+                let automatic = match current.is_empty() {
+                    true => format!("{} - {}", tr("Automatic"), self.graphics_card),
+                    false => tr("Automatic").to_owned(),
+                };
+                let mut names = vec![""];
+                names.extend(self.graphics_cards.iter().map(String::as_str));
+                // (One that is not in the computer now.)
+                if !names.contains(&current) {
+                    names.push(current);
+                }
+                let mut selected = names.iter().position(|n| *n == current).unwrap_or(0);
+                let mut labels = names.clone();
+                labels[0] = &automatic;
+                if tall(ui, |ui| {
+                    // (As wide as the level above it, unless a name is longer.)
+                    let width = crate::form::dropdown_width(ui, &labels);
+                    let width = width.clamp(CHOICE_W, CHOICE_W + 120.0);
+                    widgets::dropdown_with_source(ui, p.key, &mut selected, &labels, width, |_| {
+                        Some(crate::a11y::VERBATIM_VALUE)
+                    })
+                })
+                .changed()
+                {
+                    self.set(p.key, names[selected].to_owned());
+                }
+            }
             Kind::Choice { options, style } => {
                 let current = draft.str(p.key).to_owned();
                 match style {
@@ -1253,6 +1362,39 @@ impl SettingsDialog {
                                 let name = names[selected].to_owned();
                                 self.draft.select_expression_theme(&name);
                             }
+                        }
+                    }
+                    Style::Dropdown if p.key == bae_prefs::keys::PERFORMANCE_LEVEL => {
+                        self.label(ui, shown);
+                        let name = |key: &str| {
+                            let option = options.iter().find(|option| option.value == key);
+                            option.map_or("", |option| tr(option.label))
+                        };
+                        let automatic = match self.levels {
+                            Some(levels) => format!(
+                                "{} ({})",
+                                name("auto"),
+                                tr("now: {level}").replace("{level}", name(levels.automatic))
+                            ),
+                            None => name("auto").to_owned(),
+                        };
+                        // (Custom is what it becomes, not what one chooses.)
+                        let shown: Vec<_> = (options.iter())
+                            .filter(|option| option.value != "custom" || current == "custom")
+                            .collect();
+                        let names: Vec<_> = (shown.iter())
+                            .map(|option| match option.value {
+                                "auto" => automatic.as_str(),
+                                _ => tr(option.label),
+                            })
+                            .collect();
+                        let selected = shown.iter().position(|option| option.value == current);
+                        let mut selected = selected.unwrap_or(0);
+                        let r = tall(ui, |ui| {
+                            widgets::dropdown(ui, p.key, &mut selected, &names, CHOICE_W)
+                        });
+                        if r.changed() {
+                            self.set(p.key, shown[selected].value);
                         }
                     }
                     Style::Dropdown => {
@@ -1488,6 +1630,7 @@ fn second_label(item: &'static Item) -> Option<&'static str> {
 fn tall_kind(kind: &Kind) -> bool {
     match kind {
         Kind::AudioOutput
+        | Kind::GraphicsCard
         | Kind::Label
         | Kind::Color
         | Kind::Text

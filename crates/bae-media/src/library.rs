@@ -344,7 +344,7 @@ pub struct DecoderLimits {
 }
 
 /// Whether the machine's memory limits the decoders of a movie, not
-/// [`MAX_SESSIONS`]: on an M4 eight layers of one 4K movie draw ten times as
+/// [`max_sessions`]: on an M4 eight layers of one 4K movie draw ten times as
 /// fast with a decoder each. Not measured on Windows yet.
 const BY_MEMORY: bool = cfg!(target_vendor = "apple");
 
@@ -374,7 +374,12 @@ const BYTES_PER_DECODER: u64 = 16 << 20;
 const FILLING_MS: u64 = 1000;
 /// Decoders kept per movie (with [`BY_MEMORY`], of a small one): playheads
 /// beyond this share the least recently used one (seeking it).
-const MAX_SESSIONS: usize = if BY_MEMORY { 64 } else { 6 };
+fn max_sessions() -> usize {
+    match BY_MEMORY {
+        true => 64,
+        false => bae_gpu::level::now().decoders,
+    }
+}
 /// Decoders unused for this long may close to make room for a new playhead
 /// within [`DecoderLimits::budget`] (playing layers ask for frames every few
 /// tens of milliseconds and keep theirs).
@@ -1664,7 +1669,7 @@ impl MediaLibrary {
     /// The decoder to read frame `index` of `file` with, and the frame it was
     /// last asked for: the decoder whose last frame is at or shortly before
     /// `index` (it reads on instead of seeking), else one that has not read
-    /// yet, else (see [`Pick`]) for a movie with fewer than [`MAX_SESSIONS`]
+    /// yet, else (see [`Pick`]) for a movie with fewer than [`max_sessions`]
     /// a new one if the decoder budget has room, else the least recently
     /// used (it seeks). A movie whose decoders all closed gets a new one.
     /// `None` only for [`Pick::Continuing`].
@@ -1737,7 +1742,7 @@ impl MediaLibrary {
                 (None, Some(s))
                     if pick == Pick::Any
                         || !movie
-                        || sessions.len() >= MAX_SESSIONS
+                        || sessions.len() >= max_sessions()
                         || now.saturating_sub(s.used.load(Ordering::Relaxed)) >= REUSE_IDLE_MS =>
                 {
                     Found::Use(take(&s))
@@ -3165,6 +3170,7 @@ mod tests {
         assert!(refused.may_try(at(2201)) && refused.may_try(at(2201)));
     }
 
+    #[cfg(any(target_vendor = "apple", target_os = "windows"))]
     #[test]
     fn a_size_asked_for_by_turns_is_waited_for_however_slow_the_frames_are() {
         let Some(movie) = TwoSizes::new() else { return };

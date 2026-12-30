@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use after_effects_sys as ae;
 
-use bae_aex_host::ipc::LayerKind;
+use bae_aex_host::ipc::{LayerKind, PluginScript, Reply, UndoStep};
 use bae_aex_host::ui::Interface;
 
 use crate::host::{Call, OtherEffect, When, call, running, unsupported};
@@ -784,6 +784,7 @@ fn color_settings_suite(version: i32) -> Option<*const c_void> {
         f!("AEGP_GetColorProfileApproximateGamma", profiles::approximate_gamma, Of, *mut ae::A_FpShort),
         f!("AEGP_IsRGBColorProfile", profiles::is_rgb, Of, Is),
         f!("AEGP_SetWorkingColorSpace", profiles::set_working, Id, ae::AEGP_CompH, Of),
+        f!("AEGP_DoesViewHaveColorSpaceXform", comp_frame::view_changes_colors, ae::AEGP_ItemViewP, Is),
         f!("AEGP_IsOCIOColorManagementUsed", ocio_used, Id, Is),
         f!("AEGP_GetOCIOConfigurationFile", ocio_configuration, Id, Text),
         f!("AEGP_GetOCIOConfigurationFilePath", ocio_file, Id, Text),
@@ -994,11 +995,13 @@ mod application;
 mod camera;
 mod collections;
 mod comp;
+mod comp_frame;
 mod composite;
 mod dialogs;
 mod dynamic;
 mod hash;
 mod idle;
+mod idle_effects;
 mod items;
 mod iterate;
 mod keyframes;
@@ -1020,8 +1023,11 @@ mod text;
 mod times;
 
 pub use application::wants_idle_time;
+pub(crate) use idle_effects::answers_for_several;
+pub(crate) use register::commands;
 pub use register::over;
 pub use script::{Script, has_idle_hooks, idle, set_idle_stamp, with_scripts};
+pub(crate) use script::{hooks, now, with_idle};
 
 /// Function `name` of `suite` at `version`, as a plug-in gets it.
 #[cfg(test)]
@@ -1127,6 +1133,7 @@ fn own(name: &[u8], version: i32) -> Option<*const c_void> {
         {
             (&raw const *render::OPTIONS_SUITE2).cast()
         }
+        n if n == ae::kAEGPRenderOptionsSuite => comp_frame::options_suite(version)?,
         n if n == ae::kAEGPRenderSuite && v(ae::kAEGPRenderSuiteVersion4) => {
             (&raw const *render::RENDER_SUITE4).cast()
         }
@@ -1544,12 +1551,10 @@ unsafe extern "C" fn layer_to_world(
 /// `effect` is a handle the runner gave out; called while the plug-in
 /// runs a command.
 unsafe fn own_effect<'a>(effect: ae::AEGP_EffectRefH) -> Option<&'a mut Call> {
-    // SAFETY: as the caller accepts.
-    let other = unsafe { running() }.is_some_and(|c| {
-        c.other_effects
-            .iter()
-            .any(|e| std::ptr::eq(&**e, effect.cast::<OtherEffect>()))
-    });
+    // SAFETY: as the caller accepts. (In idle time there is none.)
+    let now = unsafe { running() }?;
+    let mut others = now.other_effects.iter();
+    let other = others.any(|e| std::ptr::eq(&**e, effect.cast::<OtherEffect>()));
     if other {
         // SAFETY: as the caller accepts; a handle just found.
         let (call, place) = unsafe { (running()?, &*effect.cast::<OtherEffect>()) };
@@ -1604,6 +1609,10 @@ unsafe extern "C" fn installed_key(
     // SAFETY: a handle the runner gave out, in a command.
     let names = match unsafe { own_effect(effect) } {
         Some(call) => call.frame.as_ref().and_then(|f| f.names()),
+        None if let Some(n) = idle_effects::number(effect) => {
+            drop(every_installed());
+            idle_effects::name(n).map(|name| [name.clone(), name, String::new()])
+        }
         None => {
             // SAFETY: called in a command.
             unsafe { running() }.and_then(|c| {
@@ -1707,6 +1716,14 @@ pub(crate) fn installed_here(effects: &[bae_aex_host::pipl::PluginDescriptor]) {
     }
 }
 
+#[cfg(test)]
+fn installed_for_tests(match_name: &str, name: &str) {
+    let mut all = INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
+    if all.iter().all(|n| n[0] != match_name) {
+        all.push([match_name.to_owned(), name.to_owned(), String::new()]);
+    }
+}
+
 /// [`INSTALLED`] with every effect BAE has; those that have a key keep it.
 fn every_installed() -> std::sync::MutexGuard<'static, Vec<[String; 3]>> {
     static ASKED: std::sync::Once = std::sync::Once::new();
@@ -1719,11 +1736,78 @@ fn every_installed() -> std::sync::MutexGuard<'static, Vec<[String; 3]>> {
     INSTALLED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// AEGP_ApplyEffect: in idle time; AE refuses changes while it renders.
+unsafe extern "C" fn apply_effect(
+    _: ae::AEGP_PluginID,
+    layer: ae::AEGP_LayerH,
+    key: ae::AEGP_InstalledEffectKey,
+    effect: *mut ae::AEGP_EffectRefH,
+) -> ae::A_Err {
+    let at = usize::try_from(key).ok().and_then(|k| k.checked_sub(1));
+    let name = at.and_then(|i| every_installed().get(i).map(|names| names[0].clone()));
+    let Some(name) = name else {
+        return crate::gaps::refused(ae::A_Err_PARAMETER as ae::A_Err);
+    };
+    // SAFETY: the plug-in's out value.
+    unsafe { idle_effects::put(idle_effects::apply(layer, &name), effect) }
+}
+
+/// The number of `effect` in idle time, for a change of it; AE refuses changes while it
+/// renders.
+fn changed_effect(effect: ae::AEGP_EffectRefH) -> Result<u32, ae::A_Err> {
+    let refused = || crate::gaps::refused(ae::A_Err_GENERIC as ae::A_Err);
+    idle_effects::number(effect).ok_or_else(refused)
+}
+
+/// AEGP_DeleteLayerEffect.
+unsafe extern "C" fn delete_effect(effect: ae::AEGP_EffectRefH) -> ae::A_Err {
+    idle_effects::done(changed_effect(effect).and_then(idle_effects::delete))
+}
+
+/// AEGP_ReorderEffect.
+unsafe extern "C" fn reorder_effect(
+    effect: ae::AEGP_EffectRefH,
+    index: ae::AEGP_EffectIndex,
+) -> ae::A_Err {
+    let moved = changed_effect(effect).and_then(|n| idle_effects::reorder(n, index));
+    idle_effects::done(moved)
+}
+
+/// AEGP_DuplicateEffect.
+unsafe extern "C" fn duplicate_effect(
+    effect: ae::AEGP_EffectRefH,
+    copy: *mut ae::AEGP_EffectRefH,
+) -> ae::A_Err {
+    let made = changed_effect(effect).and_then(idle_effects::duplicate);
+    // SAFETY: the plug-in's out value.
+    unsafe { idle_effects::put(made, copy) }
+}
+
+/// AEGP_SetEffectFlags: only whether it is on can be changed, as in AE.
+unsafe extern "C" fn set_effect_flags(
+    effect: ae::AEGP_EffectRefH,
+    mask: ae::AEGP_EffectFlags,
+    flags: ae::AEGP_EffectFlags,
+) -> ae::A_Err {
+    let active = ae::AEGP_EffectFlags_ACTIVE as ae::AEGP_EffectFlags;
+    if mask & active == 0 {
+        return ok();
+    }
+    let turned = changed_effect(effect).and_then(|n| idle_effects::turn(n, flags & active != 0));
+    idle_effects::done(turned)
+}
+
 /// AEGP_GetEffectFlags: BAE sends the effects that are on.
 unsafe extern "C" fn effect_flags(
     effect: ae::AEGP_EffectRefH,
     flags: *mut ae::AEGP_EffectFlags,
 ) -> ae::A_Err {
+    if let Some(n) = idle_effects::number(effect) {
+        let active = ae::AEGP_EffectFlags_ACTIVE as ae::AEGP_EffectFlags;
+        let on = idle_effects::is_on(n).map(|on| if on { active } else { 0 });
+        // SAFETY: the plug-in's out value.
+        return unsafe { idle_effects::put(on, flags) };
+    }
     // SAFETY: the plug-in's out value.
     match (effect.is_null(), unsafe { fresh(flags) }) {
         (false, Some(out)) => {
@@ -1748,6 +1832,11 @@ unsafe extern "C" fn layer_num_effects(
     layer: ae::AEGP_LayerH,
     count: *mut ae::A_long,
 ) -> ae::A_Err {
+    if let Some(l) = idle::layer(layer) {
+        let n = idle_effects::number_on(l).map(|n| n as ae::A_long);
+        // SAFETY: the plug-in's out value.
+        return unsafe { idle_effects::put(n, count) };
+    }
     // SAFETY: called while the plug-in runs a command; layer handles are
     // `When`s; `count` is the plug-in's out value.
     let (Some(call), Some(when), Some(out)) = (
@@ -1774,6 +1863,10 @@ unsafe extern "C" fn layer_effect_by_index(
     index: ae::AEGP_EffectIndex,
     effect: *mut ae::AEGP_EffectRefH,
 ) -> ae::A_Err {
+    if let Some(l) = idle::layer(layer) {
+        // SAFETY: the plug-in's out value.
+        return unsafe { idle_effects::put(idle_effects::by_index(l, index), effect) };
+    }
     // SAFETY: called while the plug-in runs a command; layer handles are
     // `When`s; `effect` is the plug-in's out value.
     let (Some(call), Some(when), Some(out)) = (
@@ -1926,6 +2019,19 @@ fn effect_suite(version: i32) -> Option<*const c_void> {
         *const ae::A_Time,
         *mut c_void,
     ) -> ae::A_Err;
+    type Apply = unsafe extern "C" fn(
+        ae::AEGP_PluginID,
+        ae::AEGP_LayerH,
+        ae::AEGP_InstalledEffectKey,
+        *mut ae::AEGP_EffectRefH,
+    ) -> ae::A_Err;
+    type Move = unsafe extern "C" fn(ae::AEGP_EffectRefH, ae::AEGP_EffectIndex) -> ae::A_Err;
+    type Twin = unsafe extern "C" fn(ae::AEGP_EffectRefH, *mut ae::AEGP_EffectRefH) -> ae::A_Err;
+    type SetFlags = unsafe extern "C" fn(
+        ae::AEGP_EffectRefH,
+        ae::AEGP_EffectFlags,
+        ae::AEGP_EffectFlags,
+    ) -> ae::A_Err;
     let message = match version {
         ..=2 => slot!(effect_call_v2, MessageV2),
         _ => slot!(effect_call, Message),
@@ -1946,6 +2052,11 @@ fn effect_suite(version: i32) -> Option<*const c_void> {
             ("AEGP_EffectCallGeneric", message),
             ("AEGP_DisposeEffect", slot!(dispose_effect, Dispose)),
             ("AEGP_GetEffectFlags", slot!(effect_flags, Flags)),
+            ("AEGP_SetEffectFlags", slot!(set_effect_flags, SetFlags)),
+            ("AEGP_ApplyEffect", slot!(apply_effect, Apply)),
+            ("AEGP_DeleteLayerEffect", slot!(delete_effect, Dispose)),
+            ("AEGP_ReorderEffect", slot!(reorder_effect, Move)),
+            ("AEGP_DuplicateEffect", slot!(duplicate_effect, Twin)),
             (
                 "AEGP_GetInstalledKeyFromLayerEffect",
                 slot!(installed_key, Key),
@@ -2950,13 +3061,47 @@ unsafe extern "C" fn end_quiet_errors(
     ok()
 }
 
-/// AEGP_StartUndoGroup / EndUndoGroup: the runner changes no project.
-unsafe extern "C" fn start_undo_group(_: *const std::ffi::c_char) -> ae::A_Err {
+/// The undo groups that are open, one in another, and the step they all are.
+struct UndoGroups {
+    open: u32,
+    step: UndoStep,
+}
+
+static UNDO: Mutex<UndoGroups> = Mutex::new(UndoGroups {
+    open: 0,
+    step: UndoStep {
+        number: 0,
+        name: String::new(),
+    },
+});
+
+/// AEGP_StartUndoGroup: what is changed until the group ends is one step.
+unsafe extern "C" fn start_undo_group(name: *const std::ffi::c_char) -> ae::A_Err {
+    // SAFETY: null (an empty name) or the plug-in's text, ending in NUL.
+    let name = unsafe { idle::name(name.cast(), false) }.unwrap_or_default();
+    let mut undo = UNDO.lock().unwrap_or_else(|e| e.into_inner());
+    if undo.open == 0 {
+        undo.step.number += 1;
+        undo.step.name = name;
+    }
+    undo.open += 1;
     ok()
 }
 
+/// AEGP_EndUndoGroup.
 unsafe extern "C" fn end_undo_group() -> ae::A_Err {
+    let mut undo = UNDO.lock().unwrap_or_else(|e| e.into_inner());
+    undo.open = undo.open.saturating_sub(1);
     ok()
+}
+
+/// What asks BAE to run `source`: with the step it is a part of.
+pub fn script(source: &str) -> Reply {
+    let undo = UNDO.lock().unwrap_or_else(|e| e.into_inner());
+    Reply::Script(PluginScript {
+        source: source.to_owned(),
+        step: (undo.open > 0).then(|| undo.step.clone()),
+    })
 }
 
 /// AEGP_RegisterWithAEGP: another number each time.

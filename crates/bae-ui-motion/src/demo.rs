@@ -78,7 +78,7 @@ pub fn steps() -> Vec<Invocation> {
         ),
         inv(
             "layer.create",
-            json!({"comp": COMP, "kind": "text", "name": "Title", "text": "Better After Effects", "font_size": 96.0, "position": [520.0, 220.0]}),
+            json!({"comp": COMP, "kind": "text", "name": "Title", "text": "BetterEffects", "font_size": 96.0, "position": [520.0, 220.0]}),
         ),
         inv(
             "layer.trim",

@@ -46,6 +46,7 @@ mod sublayer;
 mod text;
 mod time;
 mod value;
+mod whole;
 
 pub use asset::{AssetFile, AssetResolver, PathMapping, Resolution};
 pub use attr::{AttrSpec, Ease, Expression, Interpolation, Keyframe, KeyframeFlags};

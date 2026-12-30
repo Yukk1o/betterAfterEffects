@@ -62,7 +62,7 @@ class PrepushCheck(unittest.TestCase):
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, env=self.environment,
                               check=True, capture_output=True, text=True).stdout.strip()
         done = subprocess.run(["bash", str(CHECK), "--sha", head, "work"], cwd=self.repo,
-                              env=self.environment, capture_output=True, text=True)
+                              env=self.environment, capture_output=True, text=True, errors="replace")
         return done.returncode, done.stdout + done.stderr
 
     def test_ours_passes_and_a_home_folder_does_not(self):
@@ -73,6 +73,40 @@ class PrepushCheck(unittest.TestCase):
         code, said = self.check()
         self.assertEqual(code, 1)
         self.assertIn("realname", said)
+
+    def test_what_stands_in_chinese_text_is_found(self):
+        # (A character that is cut in the middle made `sort` give up, and nothing was said.)
+        self.github(None)
+        for before in ("在", "a在", "ab在"):
+            for text in ("/Users/" + "realname/project", "better" + "AfterEffects"):
+                self.commit("b.txt", before + "这里说的是" * 12 + text + "，后面还有别的字" * 6 + "\n")
+                code, said = self.check()
+                self.assertEqual(code, 1, before + text)
+                self.assertIn(text[:16], said)
+                self.git("reset", "-q", "--hard", "HEAD~1")
+
+    def test_the_projects_old_name_does_not_come_back(self):
+        self.github(None)
+        for name in ("better" + "AfterEffects", "Better After" + " Effects", "better-after" + "-effect"):
+            self.commit("b.txt", f"see https://github.com/FELIXDAD/{name}/issues/1\n")
+            code, said = self.check()
+            self.assertEqual(code, 1, name)
+            self.assertIn(name, said)
+            # Another commit that puts it right is enough: it is no secret.
+            self.commit("b.txt", "see https://github.com/FELIXDAD/BetterEffects/issues/1\n")
+            code, said = self.check()
+            self.assertEqual(code, 0, said)
+
+    def test_the_old_name_of_a_file_is_found_and_what_dev_has_is_not_ours(self):
+        self.github(None)
+        self.commit("c.txt", "better" + "AfterEffects\n")
+        self.git("push", "-q", "origin", "HEAD:dev")
+        self.git("fetch", "-q", "origin")
+        self.commit("b.txt", "Opens projects of After Effects.\n")
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        self.commit("better" + "AfterEffects.txt", "x\n")
+        self.assertEqual(self.check()[0], 1)
 
     def test_an_outside_authors_own_address_passes(self):
         self.commit("b.txt", "their work\n", f"Somebody <{THEIRS}>")

@@ -481,14 +481,22 @@ impl Desktop {
     }
 
     /// `comp.saveFrameToPng(time, file)`: the frame's working values as an
-    /// 8-bit PNG, without the output module's colour conversion (AE).
+    /// 8-bit PNG, without the output module's colour conversion (AE). Into a
+    /// file `.rgba` its bytes, then its width and height (for AE plug-ins'
+    /// processes, `comp_frame.rs` of bae-aex-runner).
     fn save_frame(&self, stage: &Stage, args: &Value) -> Result<Value> {
         bae_text::read_font_names();
         let comp = PrimPath::new(args["comp"].as_str().ok_or("expected a composition")?)
             .map_err(|e| e.to_string())?;
         let time = bae_model::Time::from_seconds(args["time"].as_f64().ok_or("expected a time")?);
         let path = self.output(Path::new(args["path"].as_str().ok_or("expected a file")?));
-        let image = self.frame(stage, &comp, time)?;
+        let mut image = self.frame(stage, &comp, time)?;
+        if path.extension().is_some_and(|e| e == "rgba") {
+            let size = [image.width, image.height].map(u32::to_le_bytes);
+            image.data.extend(size.concat());
+            std::fs::write(&path, &image.data).map_err(|e| e.to_string())?;
+            return Ok(Value::Null);
+        }
         bae_render::png_out::write_rgba8(&path, &image).map_err(|e| e.to_string())?;
         Ok(Value::Null)
     }

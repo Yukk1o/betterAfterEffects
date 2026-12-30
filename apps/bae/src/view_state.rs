@@ -87,6 +87,7 @@ pub fn restore(app: &mut App, doc: &Document) {
                 opened = true;
             }
         }
+        s.times_restored();
         match saved.as_ref().and_then(|v| v.active.clone()) {
             Some(active) if opened && s.open_comps.contains(&active) => s.open_comp(&active),
             _ if opened => {}

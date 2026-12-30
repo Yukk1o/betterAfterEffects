@@ -31,9 +31,9 @@ struct Options {
 
 /// A checked-out layer render: its world (none while only the bounds are
 /// asked) and where it is in the layer's pixels.
-struct Receipt {
-    world: ae::AEGP_WorldH,
-    region: ae::A_LRect,
+pub(super) struct Receipt {
+    pub(super) world: ae::AEGP_WorldH,
+    pub(super) region: ae::A_LRect,
 }
 
 fn world_type(format: u32) -> ae::AEGP_WorldType {
@@ -44,7 +44,7 @@ fn world_type(format: u32) -> ae::AEGP_WorldType {
     }) as ae::AEGP_WorldType
 }
 
-fn format_of(ty: ae::AEGP_WorldType) -> Option<u32> {
+pub(super) fn format_of(ty: ae::AEGP_WorldType) -> Option<u32> {
     match ty as u32 {
         t if t == ae::AEGP_WorldType_8 as u32 => Some(ARGB32),
         t if t == ae::AEGP_WorldType_16 as u32 => Some(ARGB64),
@@ -244,7 +244,7 @@ unsafe extern "C" fn get_downsample(
 
 /// `pixels` (BAE sent them `premultiplied`, or straight as a frame's are) as a
 /// new AEGP world of `format`, straight when `straight`.
-fn world_from(
+pub(super) fn world_from(
     pixels: &ae::PF_EffectWorld,
     premultiplied: bool,
     format: u32,
@@ -729,6 +729,12 @@ type RenderLayer = unsafe extern "C" fn(
     ae::AEGP_CancelRefcon,
     *mut ae::AEGP_FrameReceiptH,
 ) -> ae::A_Err;
+type RenderComp = unsafe extern "C" fn(
+    ae::AEGP_RenderOptionsH,
+    ae::AEGP_RenderSuiteCheckForCancel,
+    ae::AEGP_CancelRefcon,
+    *mut ae::AEGP_FrameReceiptH,
+) -> ae::A_Err;
 type Checkin = unsafe extern "C" fn(ae::AEGP_FrameReceiptH) -> ae::A_Err;
 type ReceiptWorld = unsafe extern "C" fn(ae::AEGP_FrameReceiptH, *mut ae::AEGP_WorldH) -> ae::A_Err;
 type Region = unsafe extern "C" fn(ae::AEGP_FrameReceiptH, *mut ae::A_LRect) -> ae::A_Err;
@@ -741,6 +747,7 @@ fn render_table(async_slots: usize) -> [Stub; STUB_SLOTS] {
     table(
         stubs_of(ae::kAEGPRenderSuite),
         &[
+            (0, slot!(super::comp_frame::render, RenderComp)),
             (
                 1,
                 if async_slots == 0 {

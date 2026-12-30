@@ -1207,8 +1207,7 @@ impl Exporter {
             expression: spec.expression.clone(),
         };
         for (t, k) in &spec.keyframes {
-            let mut k = k.clone();
-            k.value = value(self, &k.value);
+            let k = conv.key(k, value(self, &k.value));
             out.keyframes.insert(ctx.key_time(*t), k);
             self.stats[2] += 1;
         }

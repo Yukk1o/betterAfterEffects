@@ -190,13 +190,15 @@ impl Source {
         // decode order like the reader delivers the samples.
         let mut table = crate::mp4::video_samples(&moov)
             .ok_or_else(|| unsure("unsupported sample table"))?
-            .skip_while(|s| !(s.sync && frame_index(s.presentation, self.rate) == plan.first_frame))
+            .skip_while(|s| {
+                !(s.sync && frame_index(s.presentation - self.late, self.rate) == plan.first_frame)
+            })
             .peekable();
         let anchor = *table
             .peek()
             .ok_or_else(|| unsure("no keyframe at the start"))?;
         // Reader times of output frame 0 and of the end of the range.
-        let zero = self.start + anchor.presentation;
+        let zero = self.start - self.late + anchor.presentation;
         let end = self.start + timestamp(plan.last_frame + 1, self.rate);
 
         let reader = self
@@ -261,7 +263,7 @@ impl Source {
                     if anchored {
                         let entry = table
                             .next()
-                            .filter(|s| frame_index(s.presentation, self.rate) == index)
+                            .filter(|s| frame_index(s.presentation - self.late, self.rate) == index)
                             .ok_or_else(|| unsure("the sample table does not match the stream"))?;
                         if index > plan.last_frame {
                             done = true;

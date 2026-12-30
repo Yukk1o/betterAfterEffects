@@ -377,9 +377,12 @@ fn graph_drop_uses_the_ruler_frame_and_precomp_opens_at_its_source_frame() {
     settle(&mut h);
     let child = query::precomp_source(h.state().stage(), &layer).unwrap();
     let child_info = query::comp_info(h.state().stage(), &child).unwrap();
-    let expected = child_info
-        .frame_rate
-        .snap(Time((parent_time - start).0 / 2));
+    // (The frame nearest to it.)
+    let nearest = |t: i64| {
+        let rate = child_info.frame_rate;
+        rate.snap(Time(t + rate.frame_duration().0 / 2))
+    };
+    let expected = nearest((parent_time - start).0 / 2);
     let name = row(&h, "Child").center();
     double_click_at(&mut h, name);
     assert_eq!(h.state().active_comp().as_ref(), Some(&child));
@@ -412,15 +415,17 @@ fn graph_drop_uses_the_ruler_frame_and_precomp_opens_at_its_source_frame() {
     let mut prefs = (*h.state().prefs.current()).clone();
     prefs.set("composition.synchronize_time_all_related_items", false);
     h.state().prefs.set(prefs).unwrap();
+    // Off: each comp stays where it is, but one opened by its layer is at what the layer shows
+    // all the same (AE 26.2.1).
     let at = ruler_at(&h, 0.2);
     click_at(&mut h, at);
-    let saved_child_time = h.state().now();
-    assert_ne!(saved_child_time, Time::from_seconds(1.0));
+    assert_ne!(h.state().now(), Time::from_seconds(1.0));
     double_click_at(&mut h, parent);
+    assert_eq!(h.state().now(), parent_time);
     let name = row(&h, "Child").center();
     double_click_at(&mut h, name);
     assert_eq!(h.state().active_comp(), Some(child));
-    assert_eq!(h.state().now(), saved_child_time);
+    assert_eq!(h.state().now(), Time::from_seconds(1.0));
 }
 
 #[test]

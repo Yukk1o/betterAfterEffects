@@ -206,7 +206,40 @@ menu = "File/Scripts"
 
 命令在命令注册表里的 ID 是 `plugin.<插件 ID>.<命令 ID>`，自动化脚本是 `script.<插件 ID>.<ID>`。
 
+```toml
+[[preset]]                          # 动画预设：出现在“效果和预设”的 * 动画预设 里
+id = "soft-in"
+name = "Soft In"
+file = "presets/soft-in.baepreset"  # BAE 的 .baepreset，或 AE 的 .ffx
+description = "..."
+
+[[template]]                        # 工程模板：用它新建一个工程
+id = "lower-third"
+name = "Lower Third"
+file = "templates/lower-third.baez" # .bae 或 .baez；素材要在里面，用 .baez
+```
+
+只有效果、预设、模板的插件不带代码，安装时不用问用户。
+
 `[[shape_operator]]`、`[[importer]]`、`[[exporter]]`、`[[codec]]`、`[[panel]]`、`[[workspace]]`、`[[keymap]]`、`[[expression_library]]` 的格式见规格 §5.3.8；API 1.0 的宿主会解析它们，但还不加载（给出警告）。
+
+## `[market]`
+
+插件市场里显示的内容，`[plugin]` 里已经有的（名字、一句话说明、作者、许可证）不用重写。
+
+```toml
+[market]
+category = "stylize"                # stylize | blur-sharpen | color | distort | generate | transition |
+                                    # text | motion | template | workflow | other
+tags = ["retro", "print"]           # 还能用哪些词搜到
+cover = "images/cover.png"          # 列表里的图：png、jpg、webp
+screenshots = ["images/1.png"]
+about = "..."                       # 几句话说清楚做什么
+changes = "..."                     # 这一版改了什么
+repository = "https://github.com/example/halftone"
+```
+
+`about` 和 `changes` 的中文写在 `locales/zh-CN.toml` 的 `[market]` 里。
 
 ## `[permissions]`、`[dependencies]`、`[exports]`
 
@@ -251,6 +284,15 @@ amount = "数量"
 
 [command.align-to-grid]
 name = "对齐到网格"
+
+[preset.soft-in]
+name = "柔和进入"
+
+[market]
+about = "……"
+changes = "……"
 ```
+
+插件给自己的东西取中文名，不能改 BAE 已有的词：英文已经有译名的（比如 Radius），用 BAE 的译名。
 
 清单里的英文是默认值，缺少的翻译会退回英文。分类和菜单路径用英文键，界面按 Adobe 官方中文译名显示（`docs/glossary.md`）。

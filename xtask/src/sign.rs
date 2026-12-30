@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 
 // (The very file BAE reads them with, without the rest of that crate.)
 #[path = "../../crates/bae-update/src/signature.rs"]
-mod signature;
+pub(crate) mod signature;
 
 use signature::{Statement, from_hex, measure, public_key, to_hex};
 
@@ -115,7 +115,7 @@ fn only_mine(path: &Path, mode: u32) -> Result<()> {
     Ok(())
 }
 
-fn read(file: &Path) -> Result<[u8; 32]> {
+pub(crate) fn read(file: &Path) -> Result<[u8; 32]> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

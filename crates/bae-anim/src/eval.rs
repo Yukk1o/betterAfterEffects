@@ -693,6 +693,10 @@ pub(crate) struct CompiledEffect {
     pub(crate) names: crate::expr::ParamNames,
     /// Its sliders of percentages, by `param:<id>`.
     pub(crate) shares: Vec<(String, Share)>,
+    /// A plug-in renders it ([`crate::EffectParams::is_plugin`]).
+    pub(crate) plugin: bool,
+    /// Its parameters that are a layer, by id ([`crate::EffectParams::layers`]).
+    pub(crate) layers: Vec<(String, bool)>,
     /// The evaluated parameters when none animates: every frame shares them
     /// (1000 layers' effects used to rebuild every parameter map each frame).
     pub(crate) fixed_params: Option<Arc<BTreeMap<String, Value>>>,
@@ -1672,6 +1676,16 @@ fn compile_layer(
             .into_iter()
             .map(|(id, range)| (bae_model::effect::param_attr(id), Share::new(range)))
             .collect();
+        let plugin =
+            crate::effect_params::effect_params().is_some_and(|defs| defs.is_plugin(&match_name));
+        let mut layers: Vec<(String, bool)> = crate::effect_params::effect_params()
+            .map_or_else(Vec::new, |defs| defs.layers(&match_name))
+            .into_iter()
+            .map(|(id, own)| (format!("{id:04}"), own))
+            .collect();
+        if layers.is_empty() && match_name == "ADBE Layer Control" {
+            layers.push(("0001".to_owned(), true));
+        }
         let share = |name: &str| Some(shares.iter().find(|(attr, _)| attr == name)?.1);
         let mut params: Vec<(String, Prop)> = names
             .iter()
@@ -1720,7 +1734,7 @@ fn compile_layer(
                 }
             }
             if let Some(state) = ev.value(bae_model::effect::STATE_ATTR)
-                && defs.is_plugin(&match_name)
+                && plugin
             {
                 params.push((
                     bae_model::effect::STATE_PARAM.to_string(),
@@ -1741,6 +1755,8 @@ fn compile_layer(
             graph,
             names: Default::default(),
             shares,
+            plugin,
+            layers,
             name: ev
                 .value(fx::NAME)
                 .and_then(Value::as_str)
@@ -3032,7 +3048,15 @@ fn sample_effect(e: &CompiledEffect, cx: &Cx<'_, '_>) -> EvaluatedEffect {
         None => Arc::new(
             e.params
                 .iter()
-                .map(|(id, p)| (id.clone(), p.sample(cx)))
+                .map(|(id, p)| {
+                    // (A plug-in gets what the expression gives, and does with it what it does.)
+                    let value = if e.plugin {
+                        p.sample(cx)
+                    } else {
+                        sample_drawn(p, cx)
+                    };
+                    (id.clone(), value)
+                })
                 .collect(),
         ),
     };
@@ -3046,6 +3070,23 @@ fn sample_effect(e: &CompiledEffect, cx: &Cx<'_, '_>) -> EvaluatedEffect {
     }
 }
 
+/// `prop` as it is drawn. AE paints with a color as if it had no fourth number (AE 26.2.1: the
+/// fill and stroke of a shape, layer styles, its own effects), and an expression that makes a
+/// color darker makes that one less as well: it stays what the property has without the
+/// expression. Other expressions read all four the expression gives, as in AE.
+fn sample_drawn(prop: &Prop, cx: &Cx<'_, '_>) -> Value {
+    match (prop.sample(cx), prop) {
+        (Value::Color([r, g, b, _]), Prop::Expr(e)) => {
+            let own = match e.base.sample(cx) {
+                Value::Color(own) => own[3],
+                _ => 1.0,
+            };
+            Value::Color([r, g, b, own])
+        }
+        (value, _) => value,
+    }
+}
+
 fn sample_generic(p: &CompiledPrim, cx: &Cx<'_, '_>) -> EvaluatedPrim {
     if let Some(fixed) = &p.fixed {
         return fixed.clone();
@@ -3056,7 +3097,7 @@ fn sample_generic(p: &CompiledPrim, cx: &Cx<'_, '_>) -> EvaluatedPrim {
         attrs: Attrs::new(
             p.attrs
                 .iter()
-                .map(|(n, v)| (n.clone(), v.sample(cx)))
+                .map(|(n, v)| (n.clone(), sample_drawn(v, cx)))
                 .collect(),
         ),
         children: p.children.iter().map(|c| sample_generic(c, cx)).collect(),

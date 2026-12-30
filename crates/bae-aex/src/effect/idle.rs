@@ -54,7 +54,7 @@ pub(super) struct Idles {
 pub fn idle(
     active_comp: Option<&bae_render::effect::CompFacts>,
     stamp: u64,
-    script: &mut dyn FnMut(&str, &str) -> ScriptOutcome,
+    script: &mut dyn FnMut(&str, &PluginScript) -> ScriptOutcome,
 ) {
     scripts::serve(script);
     let comp = active_comp.map(|c| comp_info(c, 1.0));
@@ -114,9 +114,9 @@ impl Plugin {
         };
         let (began, mut stamp_now) = (Instant::now(), stamp);
         let mut in_scripts = Duration::ZERO;
-        let done = runner.idle(comp, stamp, &mut |source| {
+        let done = runner.idle(comp, stamp, &mut |asked_for| {
             let asked = Instant::now();
-            let (result, after) = scripts::run(&self.name, source);
+            let (result, after) = scripts::run(&self.name, asked_for);
             in_scripts += asked.elapsed();
             // (None if it was not run.)
             if after != 0 {

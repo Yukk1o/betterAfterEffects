@@ -104,12 +104,7 @@ impl H {
     }
 
     /// One frame of the timeline with `events` and modifiers held.
-    fn frame(
-        &mut self,
-        tl: &mut TimelinePanel,
-        events: Vec<Event>,
-        mods: Modifiers,
-    ) -> PanelRequests {
+    fn frame(&mut self, tl: &mut dyn Panel, events: Vec<Event>, mods: Modifiers) -> PanelRequests {
         let mut requests = PanelRequests::default();
         let id = PanelId::new("timeline");
         // Modifiers first, as egui-winit sends them.
@@ -247,7 +242,7 @@ impl H {
 
     /// Press at `a`, drag to `b` in steps and release; asserts that nothing is
     /// committed before the release and returns the release frame's requests.
-    fn drag(&mut self, tl: &mut TimelinePanel, a: Pos2, b: Pos2, mods: Modifiers) -> PanelRequests {
+    fn drag(&mut self, tl: &mut dyn Panel, a: Pos2, b: Pos2, mods: Modifiers) -> PanelRequests {
         self.frame(tl, vec![Event::PointerMoved(a)], mods);
         self.frame(tl, vec![button(a, true, mods)], mods);
         for i in 1..=6 {
@@ -262,7 +257,7 @@ impl H {
         self.frame(tl, vec![button(b, false, mods)], mods)
     }
 
-    fn click(&mut self, tl: &mut TimelinePanel, p: Pos2, mods: Modifiers) -> PanelRequests {
+    fn click(&mut self, tl: &mut dyn Panel, p: Pos2, mods: Modifiers) -> PanelRequests {
         self.frame(tl, vec![Event::PointerMoved(p)], mods);
         self.frame(tl, vec![button(p, true, mods)], mods);
         self.frame(tl, vec![button(p, false, mods)], mods)
@@ -488,6 +483,8 @@ mod markers;
 mod marquee;
 mod mask_row;
 mod multi_edit;
+mod nested_times;
+mod numbers;
 mod outline;
 mod preview;
 mod reveal;

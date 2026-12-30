@@ -326,6 +326,54 @@ fn mock_project_reports_missing_footage_and_unknown_effects() {
     assert_eq!(again.folder.as_str(), "/demo_aep_2");
 }
 
+/// What the script in After Effects writes has the levels in its order, the right side first;
+/// what goes back to it has, too (AE 26.2.1).
+#[test]
+fn audio_levels_change_sides_on_the_way_in_and_out() {
+    const LEVELS: &str = "ae:ADBE_Audio_Group:ADBE_Audio_Levels";
+    fn levels(v: &mut serde_json::Value, all: &mut Vec<serde_json::Value>, set: bool) {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(l) = m.get_mut(LEVELS) {
+                    if set {
+                        l["value"]["value"] = serde_json::json!([0.0, -48.0]);
+                        l["expression"] = serde_json::json!({"source": "[value[0], -6]"});
+                    }
+                    all.push(l["value"]["value"].clone());
+                }
+                m.values_mut().for_each(|v| levels(v, all, set));
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|v| levels(v, all, set)),
+            _ => {}
+        }
+    }
+    let dir = tempdir();
+    let path = dir.join("levels.bae-interchange.json");
+    let file = std::fs::read(golden("mock-project.bae-interchange.json")).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&file).unwrap();
+    let mut had = Vec::new();
+    levels(&mut doc, &mut had, true);
+    assert!(!had.is_empty());
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut r = Run::new();
+    let report = r.import(&path);
+    // What the expression makes of them is not heard: the report says so.
+    let told = report.of(EntryKind::Property);
+    let told = told.filter(|e| e.what == "ADBE Audio Levels").count();
+    assert_eq!(told, had.len());
+    let stored: Vec<_> = (r.stage.traverse().into_iter())
+        .filter_map(|p| r.value(p.as_str(), "audio:levels"))
+        .collect();
+    assert_eq!(stored, vec![Value::Vec2([-48.0, 0.0]); had.len()]);
+    let back = bae_interop_ae::export::export(&r.stage, &Default::default());
+    let mut has = Vec::new();
+    levels(&mut serde_json::to_value(&back).unwrap(), &mut has, false);
+    // (Every layer goes back with its levels, those that nobody set, too.)
+    has.retain(|l| *l != serde_json::json!([0.0, 0.0]));
+    assert_eq!(has, had);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Cineware's effect keeps its data like any effect BAE does not have, but the
 /// report does not mention it.
 #[test]
@@ -4992,6 +5040,46 @@ fn tracking_types_and_index_offsets_are_aes() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// build_adjustment_points.jsx: the points of effects on adjustment layers of
+/// another size than their comp are the numbers AE shows, keyframes and defaults
+/// too, and still are after a way through BAE's own `.aep`.
+#[test]
+fn points_on_adjustment_layers_import_and_round_trip() {
+    fn check(r: &Run, report: &ImportReport) {
+        let comp = report.comps[0].as_str();
+        for (layer, middle) in [
+            ("large", [320.0, 180.0]),
+            ("small", [320.0, 180.0]),
+            ("3d", [320.0, 180.0]),
+            ("plain", [640.0, 360.0]),
+        ] {
+            let at = |t: f64| {
+                let comp =
+                    bae_anim::evaluate_comp(&r.stage, &report.comps[0], Time::from_seconds(t));
+                let layers = comp.unwrap().layers;
+                let layer = layers.iter().find(|l| &*l.name == layer).unwrap();
+                let points = layer.effects.iter().map(|e| e.param(1).cloned());
+                points.collect::<Vec<_>>()
+            };
+            let want = |last| [middle, [100.0, 50.0], last].map(|p| Some(Value::Vec2(p)));
+            assert_eq!(at(0.0), want([10.0, 20.0]), "{comp}: {layer}");
+            assert_eq!(at(1.0), want([300.0, 200.0]), "{comp}: {layer}");
+        }
+    }
+    let mut r = Run::new();
+    let report = import_aep(&mut r, "adjustment_points");
+    check(&r, &report);
+    let doc = bae_interop_ae::export::export(&r.stage, &Default::default());
+    let defs = ae_defs(&fixture_bytes("adjustment_points"));
+    let dir = tempdir();
+    let file = dir.join("adjustment_points_bae.aep");
+    std::fs::write(&file, bae_interop_ae::aep::encode(&doc, &defs).unwrap()).unwrap();
+    let mut back = Run::new();
+    let again = back.import(&file);
+    check(&back, &again);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// build_wiggle_transform.jsx: AE's Wiggle Transform (its matchName says
 /// Wiggler) and Wiggle Paths (Roughen) come in as themselves, with all their
 /// settings and no report line, and come back from BAE's own `.aep`.
@@ -7018,8 +7106,7 @@ fn footage_of_any_format_goes_into_a_new_aep() {
 /// without a file is AE's placeholder.
 #[test]
 fn footage_without_a_file_goes_into_a_new_aep() {
-    // An image sequence in alphabetical order (`build_sequences.jsx`): its
-    // first frame here.
+    // An image sequence in alphabetical order (`build_sequences.jsx`).
     let mut r = Run::new();
     let report = import_aep(&mut r, "sequences");
     let folder = "/private/tmp/bae-aep-sequences/";
@@ -7034,6 +7121,20 @@ fn footage_without_a_file_goes_into_a_new_aep() {
     assert_eq!(files, names.map(|n| text(format!("{folder}{n}"))));
     let kept = "ae:footage_source";
     assert_eq!(of(&r, kept).iter().flatten().count(), 1);
+    // All of its frames, as long as in AE, and AE's name for it: its folder's (#2795).
+    let ordered = (report.assets.iter()).find(|a| r.value(a.as_str(), kept).is_some());
+    let ordered = ordered.unwrap().as_str().to_owned();
+    let expected = [
+        ("name", Value::String("bae-aep-sequences".into())),
+        ("kind", Value::Enum("sequence".into())),
+        ("sequence:pattern", Value::String("*.png".into())),
+        ("sequence:first_frame", Value::Int(0)),
+        ("frame_rate", Value::FrameRate(FrameRate::from_fps(30.0))),
+        ("duration", Value::Time(Time::from_seconds(0.2))),
+    ];
+    for (attr, value) in expected {
+        assert_eq!(r.value(&ordered, attr), Some(value), "{attr}");
+    }
     assert_fresh_aep_round_trip("sequences");
 
     // The frames' names go back; not once it is another file.

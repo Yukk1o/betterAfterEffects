@@ -136,6 +136,8 @@ const BAE_ONLY: &[&str] = &[
     "shell.window.activity_log",
     // Help ▸ Check for Updates….
     "shell.help.check_updates",
+    // Window ▸ Plug-in Market….
+    "shell.window.plugin_market",
 ];
 
 mod node_graph;
@@ -414,11 +416,12 @@ fn shortcuts_run_once_whichever_panel_has_focus() {
     let mut h = gui();
     new_comp(&mut h);
     let targets: [(&str, egui::Vec2); 5] = [
-        ("Name", egui::vec2(0.0, 420.0)), // Project panel, below the rows
+        // Project panel, below the rows (and above the buttons: New Folder waits for a name).
+        ("Name", egui::vec2(60.0, 250.0)),
         ("Source Name", egui::vec2(700.0, 120.0)), // Timeline graph
-        (FITTED, egui::vec2(300.0, -250.0)), // Composition viewer
+        (FITTED, egui::vec2(300.0, -250.0)),       // Composition viewer
         ("Effects & Presets", egui::vec2(0.0, 40.0)), // Effects & Presets panel
-        ("Render", egui::vec2(200.0, 0.0)), // Render Queue
+        ("Render", egui::vec2(200.0, 0.0)),        // Render Queue
     ];
     for (anchor, offset) in targets {
         if anchor == "Render" {

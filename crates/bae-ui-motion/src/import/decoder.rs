@@ -61,9 +61,32 @@ pub(crate) struct Decoder {
     asked: HashSet<PathBuf>,
     /// Out of the way while it downloads.
     hidden: Option<Box<DecoderDialog>>,
+    /// The movies whose sound cannot be read of which the user heard, and whether a comp
+    /// had them then; the project and what there was to say at the last look.
+    told: HashSet<(PrimPath, bool)>,
+    looked: Option<(u64, usize)>,
 }
 
 impl Decoder {
+    /// Says of a movie whose sound cannot be read that it is so, in the corner: once when it
+    /// is there, unless the dialog says it, and once when a comp has it.
+    pub(crate) fn tell(&mut self, ctx: &egui::Context, cx: &mut PanelContext<'_>) {
+        let status = FootageStatus::shared(ctx).latest();
+        let now = (cx.stage.revision(), status.silent.len());
+        if status.silent.is_empty() || self.looked.replace(now) == Some(now) {
+            return;
+        }
+        for (item, sound) in &status.silent {
+            let used = crate::dialogs::delete_items::usage(cx.stage, item).0 > 0;
+            let new = self.told.insert((item.clone(), used));
+            if new && (used || !sound.needs_component) {
+                let name = bae_motion::query::display_name_of(cx.stage, item);
+                let why = crate::footage_status::describe_sound(sound);
+                cx.notice(format!("{name}: {why}"));
+            }
+        }
+    }
+
     /// The dialog to open now: one that was hidden and is done, or one for footage of
     /// the project that nobody was asked about yet.
     pub(crate) fn next(&mut self, ctx: &egui::Context) -> Option<Box<DecoderDialog>> {
@@ -83,9 +106,18 @@ impl Decoder {
             return None;
         }
         tracing::info!("{} files need the decoder component", files.len());
+        let status = FootageStatus::shared(ctx).latest();
+        let line = |file: &PathBuf| {
+            let name = super::file_name(file);
+            let of_it = |(item, _): &&(PrimPath, _)| status.files.get(item) == Some(file);
+            match status.silent.iter().find(of_it) {
+                Some((_, sound)) => format!("{name}: {}", tr(sound.kind)),
+                None => name,
+            }
+        };
         Some(Box::new(DecoderDialog {
             what: For::Project,
-            files: files.iter().map(|f| super::file_name(f)).collect(),
+            files: files.iter().map(line).collect(),
             installing: None,
             failed: false,
         }))
@@ -96,6 +128,12 @@ impl Decoder {
 const NAMES: usize = 6;
 
 impl DecoderDialog {
+    /// What it says of each file.
+    #[cfg(test)]
+    pub(crate) fn lines(&self) -> &[String] {
+        &self.files
+    }
+
     pub(super) fn new(job: ImportJob, original: Probed) -> Self {
         Self {
             files: original.need_decoder.clone(),

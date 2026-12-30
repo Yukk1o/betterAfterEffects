@@ -37,6 +37,8 @@ pub(super) enum StreamRef {
     Mask { index: usize, which: i32 },
     /// The markers of the comp whose item is `comp`.
     CompMarkers { comp: u32 },
+    /// Parameter `param` of effect `effect` of idle time ([`super::idle_effects`]).
+    Of { effect: u32, param: u32 },
 }
 
 /// The stream handles given out and not disposed of: a plug-in passes others
@@ -422,9 +424,17 @@ fn has_idle(which: i32) -> bool {
     which == MARKER || idle_property(which).is_some()
 }
 
-/// Runs the ExtendScript `body` in idle time with `p` the property of
-/// layer `layer`'s stream `which` (`l` the layer, `j` writing JSON): what
-/// it returns.
+/// Runs the ExtendScript `body` in idle time with `p` the property stream
+/// `s` is (`l` the layer, `j` writing JSON): what it returns.
+fn on_stream(s: StreamRef, body: &str) -> Result<String, ae::A_Err> {
+    match s {
+        StreamRef::Layer { layer, which } => on_property(layer, which, body),
+        StreamRef::Of { effect, param } => super::idle_effects::on_param(effect, param, body),
+        _ => Err(bad()),
+    }
+}
+
+/// [`on_stream`] of layer `layer`'s stream `which`.
 fn on_property(layer: u32, which: i32, body: &str) -> Result<String, ae::A_Err> {
     let Some(name) = idle_property(which) else {
         return Err(not_given("that layer stream in idle time"));
@@ -437,10 +447,9 @@ fn on_property(layer: u32, which: i32, body: &str) -> Result<String, ae::A_Err> 
     ))
 }
 
-/// Layer `layer`'s stream `which` at `t` (in `mode`), in idle time.
+/// Stream `s` at `t` (in `mode`), in idle time.
 fn idle_value(
-    layer: u32,
-    which: i32,
+    s: StreamRef,
     mode: ae::AEGP_LTimeMode,
     t: &ae::A_Time,
     pre_expression: ae::A_Boolean,
@@ -450,6 +459,13 @@ fn idle_value(
         format!("l.startTime + {seconds} * l.stretch / 100")
     } else {
         seconds.to_string()
+    };
+    let (layer, which) = match s {
+        StreamRef::Layer { layer, which } => (layer, which),
+        StreamRef::Of { effect, param } => {
+            return super::idle_effects::value(effect, param, &comp, pre_expression != 0);
+        }
+        _ => return Err(bad()),
     };
     let body = format!(
         "return j([].concat(p.valueAtTime({comp}, {})));",
@@ -516,6 +532,8 @@ fn stream_type_of(frame: &FrameCall, s: StreamRef) -> Option<ae::AEGP_StreamType
             tree_stream_type(super::dynamic::entry(frame, layer, index)?.kind)
         }
         StreamRef::Layer { which, .. } => layer_stream_type(which),
+        // (Of idle time.)
+        StreamRef::Of { .. } => return None,
         StreamRef::Mask { which: OUTLINE, .. } => ae::AEGP_StreamType_MASK as ae::AEGP_StreamType,
         StreamRef::Mask {
             which: MASK_FEATHER,
@@ -756,6 +774,7 @@ fn value_at(
             }
             Ok(value)
         }
+        StreamRef::Of { .. } => Err("a stream of idle time".into()),
         StreamRef::Mask { index, which } => {
             let mut then = None;
             if !now && frame.masks_move {
@@ -852,6 +871,10 @@ unsafe extern "C" fn can_vary(h: ae::AEGP_StreamRefH, out: *mut ae::A_Boolean) -
         (StreamRef::Tree { layer, index }, Some(frame)) => {
             super::dynamic::entry(frame, layer, index).is_some_and(|e| e.varies)
         }
+        (StreamRef::Of { .. }, _) => match on_stream(s, "return String(!!p.canVaryOverTime);") {
+            Ok(text) => text.trim() == "true",
+            Err(e) => return e,
+        },
         _ => true,
     };
     *out = ae::A_Boolean::from(vary);
@@ -892,6 +915,14 @@ unsafe extern "C" fn interpolations(
             return ok();
         }
         StreamRef::Mask { .. } | StreamRef::CompMarkers { .. } => false,
+        StreamRef::Of { .. } => {
+            let hold =
+                "return String(!p.isInterpolationTypeValid(KeyframeInterpolationType.LINEAR));";
+            match on_stream(s, hold) {
+                Ok(text) => text.trim() == "true",
+                Err(e) => return e,
+            }
+        }
     };
     let all =
         ae::AEGP_KeyInterpMask_LINEAR | ae::AEGP_KeyInterpMask_BEZIER | ae::AEGP_KeyInterpMask_HOLD;
@@ -952,6 +983,11 @@ unsafe extern "C" fn effect_streams(
     effect: ae::AEGP_EffectRefH,
     count: *mut ae::A_long,
 ) -> ae::A_Err {
+    if let Some(n) = super::idle_effects::number(effect) {
+        let n = super::idle_effects::params(n).map(|n| n as ae::A_long);
+        // SAFETY: the plug-in's out value.
+        return unsafe { super::idle_effects::put(n, count) };
+    }
     // SAFETY: a handle the runner gave out, in a command; the out value.
     if let Some((layer, place)) = unsafe { super::another_effect(effect) } {
         // SAFETY: as above.
@@ -989,6 +1025,15 @@ unsafe extern "C" fn effect_stream(
     index: ae::PF_ParamIndex,
     out: *mut ae::AEGP_StreamRefH,
 ) -> ae::A_Err {
+    if let Some(effect) = super::idle_effects::number(effect) {
+        let there = super::idle_effects::params(effect).and_then(|n| {
+            let param = u32::try_from(index).ok().filter(|i| (1..n).contains(i));
+            param.ok_or_else(|| crate::gaps::refused(ae::A_Err_PARAMETER as ae::A_Err))
+        });
+        let stream = there.map(|param| new_stream(StreamRef::Of { effect, param }));
+        // SAFETY: the plug-in's out value.
+        return unsafe { super::idle_effects::put(stream, out) };
+    }
     // SAFETY: as in `effect_streams`.
     if let Some((layer, place)) = unsafe { super::another_effect(effect) } {
         // SAFETY: as above.
@@ -1150,6 +1195,10 @@ unsafe extern "C" fn stream_name(
         }
         .to_owned(),
         StreamRef::CompMarkers { .. } => layer_stream_name(MARKER).to_owned(),
+        StreamRef::Of { .. } => match on_stream(s, "return String(p.name);") {
+            Ok(name) => name,
+            Err(e) => return e,
+        },
     };
     *out = utf16_handle(&name);
     ok()
@@ -1182,6 +1231,13 @@ unsafe extern "C" fn units_text(
             ..
         } => "%",
         StreamRef::Mask { .. } | StreamRef::CompMarkers { .. } => "",
+        StreamRef::Of { .. } => match on_stream(s, "return p.unitsText || '';") {
+            // (In BAE's language, as in AE's.)
+            Ok(text) if ["degrees", "度"].contains(&&*text) => "°",
+            Ok(text) if ["percent", "百分比"].contains(&&*text) => "%",
+            Ok(_) => "",
+            Err(e) => return e,
+        },
     };
     let room = ae::AEGP_MAX_STREAM_UNITS_SIZE as usize;
     let bytes = crate::host::platform_text_in(text, room);
@@ -1262,6 +1318,31 @@ unsafe extern "C" fn properties(
             ..
         } => (0, Some((0.0, 100.0))),
         StreamRef::Mask { .. } | StreamRef::CompMarkers { .. } => (0, None),
+        StreamRef::Of { effect, param } => {
+            let body = "return j([p.isSpatial === true, p.hasMin ? p.minValue : null, \
+                        p.hasMax ? p.maxValue : null]);";
+            let said = super::idle_effects::on_param(effect, param, body);
+            let said = said.map(|t| serde_json::from_str::<(bool, Option<f64>, Option<f64>)>(&t));
+            match said {
+                Ok(Ok((space, least, most))) => {
+                    let flag = |on: bool, flag| if on { flag as ae::AEGP_StreamFlags } else { 0 };
+                    // SAFETY: the plug-in's optional out values.
+                    unsafe {
+                        if let (Some(m), Some(least)) = (min.as_mut(), least) {
+                            *m = least;
+                        }
+                        if let (Some(m), Some(most)) = (max.as_mut(), most) {
+                            *m = most;
+                        }
+                    }
+                    let limits = flag(least.is_some(), ae::AEGP_StreamFlag_HAS_MIN)
+                        | flag(most.is_some(), ae::AEGP_StreamFlag_HAS_MAX);
+                    (if space { spatial } else { 0 } | limits, None)
+                }
+                Ok(Err(_)) => return crate::gaps::refused(ae::A_Err_GENERIC as ae::A_Err),
+                Err(e) => return e,
+            }
+        }
     };
     let has = (ae::AEGP_StreamFlag_HAS_MIN | ae::AEGP_StreamFlag_HAS_MAX) as ae::AEGP_StreamFlags;
     *out = f | if range.is_some() { has } else { 0 };
@@ -1303,9 +1384,10 @@ unsafe extern "C" fn is_timevarying(h: ae::AEGP_StreamRefH, out: *mut ae::A_Bool
         (StreamRef::Layer { layer, which }, Some(frame)) => layer_streams(frame, layer)
             .and_then(|st| st.iter().find(|x| x.which == which))
             .is_some_and(|x| x.animated),
-        (StreamRef::Layer { layer, which }, None) => {
-            let body = "return p.numKeys > 0 || (p.expressionEnabled && p.expression !== '');";
-            match on_property(layer, which, body) {
+        (StreamRef::Layer { .. }, None) | (StreamRef::Of { .. }, _) => {
+            let body =
+                "return String(p.numKeys > 0 || (p.expressionEnabled && p.expression !== ''));";
+            match on_stream(s, body) {
                 Ok(t) => t.trim() == "true",
                 Err(e) => return e,
             }
@@ -1348,6 +1430,12 @@ unsafe extern "C" fn stream_type(
     let ty = match (s, frame) {
         (StreamRef::Layer { which, .. }, None) => Some(layer_stream_type(which)),
         (StreamRef::CompMarkers { .. }, _) => Some(layer_stream_type(MARKER)),
+        (StreamRef::Of { effect, param }, _) => {
+            match super::idle_effects::stream_type(effect, param) {
+                Ok(t) => Some(t),
+                Err(e) => return e,
+            }
+        }
         (_, None) => None,
         (s, Some(frame)) => stream_type_of(frame, s),
     };
@@ -1387,10 +1475,7 @@ unsafe extern "C" fn new_value(
         return crate::gaps::refused(ae::A_Err_PARAMETER as ae::A_Err);
     }
     let Some(frame) = frame else {
-        let StreamRef::Layer { layer, which } = s else {
-            return bad();
-        };
-        return match idle_value(layer, which, mode, t, pre_expression) {
+        return match idle_value(s, mode, t, pre_expression) {
             Ok(val) => {
                 *out = ae::AEGP_StreamValue2 { streamH: h, val };
                 ok()
@@ -1535,9 +1620,7 @@ unsafe extern "C" fn layer_stream_value(
         Some(frame) => {
             value_at(frame, s, mode, t, pre_expression != 0).map_err(|what| not_given(&what))
         }
-        None if super::idle::layer(layer).is_some() => {
-            idle_value(id, which as i32, mode, t, pre_expression)
-        }
+        None if super::idle::layer(layer).is_some() => idle_value(s, mode, t, pre_expression),
         None => Err(bad()),
     };
     match value {
@@ -1568,14 +1651,13 @@ unsafe extern "C" fn expression_state(
     };
     let on = match (frame, s) {
         (Some(frame), s) => expression(frame, s).is_some(),
-        (None, StreamRef::Layer { layer, which }) => {
-            let body = "return p.expressionEnabled && p.expression !== '';";
-            match on_property(layer, which, body) {
+        (None, s) => {
+            let body = "return String(p.expressionEnabled && p.expression !== '');";
+            match on_stream(s, body) {
                 Ok(t) => t.trim() == "true",
                 Err(e) => return e,
             }
         }
-        (None, _) => return bad(),
     };
     *out = ae::A_Boolean::from(on);
     ok()
@@ -1617,15 +1699,14 @@ unsafe extern "C" fn get_expression(
     };
     let text = match (frame, s) {
         (Some(frame), s) => expression(frame, s).unwrap_or("").to_owned(),
-        (None, StreamRef::Layer { layer, which }) => {
-            let body = format!("{} return j(p.expression);", super::idle::TO_JSON);
-            match on_property(layer, which, &body).map(|t| serde_json::from_str::<String>(&t)) {
+        (None, s) => {
+            let body = "return j(p.expression);";
+            match on_stream(s, body).map(|t| serde_json::from_str::<String>(&t)) {
                 Ok(Ok(text)) => text,
                 Ok(Err(_)) => return crate::gaps::refused(ae::A_Err_GENERIC as ae::A_Err),
                 Err(e) => return e,
             }
         }
-        (None, _) => return bad(),
     };
     *out = utf16_handle(&text);
     ok()
@@ -1641,12 +1722,14 @@ unsafe fn change(s: Option<StreamRef>, body: &str) -> ae::A_Err {
     if unsafe { frame() }.is_some() {
         return no_change();
     }
-    match s {
-        Some(StreamRef::Layer { layer, which }) => match on_property(layer, which, body) {
-            Ok(_) => ok(),
-            Err(e) => e,
-        },
-        _ => bad(),
+    let changed = s.map(|s| match s {
+        StreamRef::Of { effect, param } => super::idle_effects::change_param(effect, param, body),
+        _ => on_stream(s, body),
+    });
+    match changed {
+        Some(Ok(_)) => ok(),
+        Some(Err(e)) => e,
+        None => bad(),
     }
 }
 
@@ -1664,6 +1747,9 @@ unsafe extern "C" fn set_stream_value(
         && crate::host::dialog::set_stream(call,index,&value.val).is_some()
     {
         return ok();
+    }
+    if let (Some(StreamRef::Of { effect, param }), Some(v)) = (s, v) {
+        return super::idle_effects::done(super::idle_effects::set(effect, param, &v.val));
     }
     let (Some(StreamRef::Layer { which, .. }), Some(v)) = (s, v) else {
         // SAFETY: called in a command or idle hook.
@@ -1748,6 +1834,9 @@ unsafe extern "C" fn unique_id(h: ae::AEGP_StreamRefH, id: *mut i32) -> ae::A_Er
                     (1 << 29) + ((i64::from(layer) * 4096 + i64::from(index)) % (1 << 28)) as i32
                 }
                 StreamRef::CompMarkers { comp } => (1 << 28) + (comp % (1 << 28)) as i32,
+                StreamRef::Of { effect, param } => {
+                    (3 << 28) + ((i64::from(effect) * 1024 + i64::from(param)) % (1 << 28)) as i32
+                }
             };
             ok()
         }

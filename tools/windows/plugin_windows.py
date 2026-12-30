@@ -251,6 +251,7 @@ def asked_later(results, front, bae, names, said, ours, asks):
     results.add(bool(found), f"change: the question is in front: {about(U.GetForegroundWindow())}")
     if found:
         answered("change")
+        goes_away(results, bae, said, seen, asks, box[1])
 
     # What it asks when it only updates its controls, which show one more effect of its, or in its idle time, is said in the corner first.
     for what, script in (("update", COMP), ("idle", NAME)):
@@ -281,6 +282,33 @@ def asked_later(results, front, bae, names, said, ours, asks):
             time.sleep(5)
             now = len([line for line in said() if line.startswith("starts")])
             results.add(now == starts + 1, f"{what}: it started once more: {starts}, then {now}")
+
+
+def goes_away(results, bae, said, seen, asks, checkbox):
+    """The plug-in ends, or hangs, while its question keeps BAE's window from taking anything."""
+    def takes():
+        return U.IsWindowEnabled(bae.window)
+
+    click(*checkbox)
+    window = until(seen, 60, None)
+    results.add(bool(window and not takes()), "ends: BAE takes nothing while the plug-in asks")
+    if window:
+        os.kill(about(window)[0], 9)
+        results.add(bool(until(takes, 20, None)), "ends: it takes everything again once the plug-in is gone")
+    with open(asks, "w") as file:
+        file.write("stuck")
+    time.sleep(2)
+    click(*checkbox)
+    stuck = until(lambda: "is stuck" in said(), 60, None)
+    began = time.time()
+    box = until(lambda: about(U.GetForegroundWindow()) == (bae.process.pid, "BAE"), 60, None)
+    bae.shot("stuck")
+    results.add(bool(stuck and box), f"stuck: BAE asks whether to end the plug-in, after {time.time() - began:.0f} s: {about(U.GetForegroundWindow())}")
+    if box:
+        press(ord("Y"))
+        results.add(bool(until(takes, 20, None)), "stuck: it takes everything again once the plug-in was ended")
+        time.sleep(2)
+        bae.shot("after_stuck")
 
 
 if __name__ == "__main__":

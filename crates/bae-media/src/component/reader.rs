@@ -449,6 +449,18 @@ impl Image {
         // SAFETY: the owner is borrowed until the last use of this reference.
         unsafe { &*self.frame }
     }
+    /// The same picture once more.
+    pub fn again(&self) -> Result<Self, MediaError> {
+        // SAFETY: a new header with references of its own to the buffers of this one.
+        let frame = unsafe { (self.api.av_frame_clone)(self.frame) };
+        if frame.is_null() {
+            return Err(MediaError::Unsupported("frame allocation failed".into()));
+        }
+        Ok(Self {
+            api: self.api,
+            frame,
+        })
+    }
     pub fn download(&mut self) -> Result<(), MediaError> {
         if matches!(self.frame().format, CUDA | VIDEOTOOLBOX) {
             let _timer = crate::timing::Timed::new(crate::timing::Stage::Readback);

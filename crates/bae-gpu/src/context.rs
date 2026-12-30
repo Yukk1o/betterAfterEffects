@@ -439,6 +439,51 @@ fn warm_up_shader_conversion(device: &wgpu::Device) {
 /// How many times a device is asked for before its error is returned.
 const DEVICE_ATTEMPTS: u32 = 3;
 
+/// A device on `adapter`, as `desc` wants it.
+fn open(
+    adapter: &wgpu::Adapter,
+    desc: &GpuContextDescriptor,
+) -> Result<(wgpu::AdapterInfo, wgpu::Device, wgpu::Queue), GpuError> {
+    let info = adapter.get_info();
+    let adapter_features = adapter.features();
+    if !adapter_features.contains(desc.required_features) {
+        return Err(GpuError::MissingFeatures {
+            adapter: info.name,
+            missing: desc.required_features - adapter_features,
+        });
+    }
+    let features = desc.required_features | (desc.optional_features & adapter_features);
+    let limits = match desc.limits {
+        LimitsPreference::Adapter => adapter.limits(),
+        LimitsPreference::Default => wgpu::Limits::default().using_resolution(adapter.limits()),
+        LimitsPreference::Downlevel => {
+            wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
+        }
+    };
+    let device_desc = wgpu::DeviceDescriptor {
+        label: Some(desc.label),
+        required_features: features,
+        required_limits: limits,
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        memory_hints: desc.memory_hints.clone(),
+        trace: wgpu::Trace::Off,
+    };
+    let (device, queue) = {
+        // One device creation at a time in the process, and on D3D12 a first shader
+        // conversion before the device is handed out (#154): see `DEVICE_CREATION`.
+        // Native `request_device` is ready at once; blocking here keeps the guard
+        // out of this future, so `new_headless_async` stays `Send`.
+        let _creating = DEVICE_CREATION.lock();
+        crate::memory::begin(adapter, is_software(&info));
+        let (device, queue) = request_device(adapter, &device_desc)?;
+        if info.backend == wgpu::Backend::Dx12 {
+            warm_up_shader_conversion(&device);
+        }
+        (device, queue)
+    };
+    Ok((info, device, queue))
+}
+
 /// Asks for a device, and asks again when that fails. wgpu compiles shaders of its own
 /// inside `request_device`, and on macOS that fails ("Compilation failed", which wgpu
 /// reports as a lost device) when another BAE quits while it compiles: 26 of 2862 starts
@@ -552,7 +597,8 @@ impl GpuContext {
         if !desc.allow_software_fallback && desc.adapter != AdapterSelection::Software {
             candidates.retain(|a| a.get_info().device_type != wgpu::DeviceType::Cpu);
         }
-        let adapter = match candidates.into_iter().next() {
+        let mut candidates = candidates.into_iter();
+        let mut adapter = match candidates.next() {
             Some(adapter) => adapter,
             None if desc.allow_software_fallback => instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
@@ -565,41 +611,21 @@ impl GpuContext {
                 .map_err(|_| no_adapter(&desc, &adapters))?,
             None => return Err(no_adapter(&desc, &adapters)),
         };
-        let info = adapter.get_info();
-        let adapter_features = adapter.features();
-        if !adapter_features.contains(desc.required_features) {
-            return Err(GpuError::MissingFeatures {
-                adapter: info.name,
-                missing: desc.required_features - adapter_features,
-            });
-        }
-        let features = desc.required_features | (desc.optional_features & adapter_features);
-        let limits = match desc.limits {
-            LimitsPreference::Adapter => adapter.limits(),
-            LimitsPreference::Default => wgpu::Limits::default().using_resolution(adapter.limits()),
-            LimitsPreference::Downlevel => {
-                wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits())
-            }
-        };
-        let device_desc = wgpu::DeviceDescriptor {
-            label: Some(desc.label),
-            required_features: features,
-            required_limits: limits,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: desc.memory_hints.clone(),
-            trace: wgpu::Trace::Off,
-        };
-        let (device, queue) = {
-            // One device creation at a time in the process, and on D3D12 a first shader
-            // conversion before the device is handed out (#154): see `DEVICE_CREATION`.
-            // Native `request_device` is ready at once; blocking here keeps the guard
-            // out of this future, so `new_headless_async` stays `Send`.
-            let _creating = DEVICE_CREATION.lock();
-            let (device, queue) = request_device(&adapter, &device_desc)?;
-            if info.backend == wgpu::Backend::Dx12 {
-                warm_up_shader_conversion(&device);
-            }
-            (device, queue)
+        let (info, device, queue) = loop {
+            let error = match open(&adapter, &desc) {
+                Ok(opened) => break opened,
+                Err(error) => error,
+            };
+            // A driver too old to make a device: the next card, at last Windows' own, which
+            // is the processor. (One the user chose is given up by whoever asked for it.)
+            let others =
+                desc.allow_software_fallback && !matches!(desc.adapter, AdapterSelection::Named(_));
+            let Some(next) = candidates.next().filter(|_| others) else {
+                return Err(error);
+            };
+            let (name, next_name) = (adapter.get_info().name, next.get_info().name);
+            tracing::warn!("no device on {name}, BAE takes {next_name}: {error}");
+            adapter = next;
         };
 
         crate::stopped::watch();
@@ -666,6 +692,8 @@ impl GpuContext {
             );
         }
         LIVE_CONTEXTS.lock().push(Arc::downgrade(&lost));
+        let alive = Arc::downgrade(&lost);
+        crate::memory::report(&device, move || alive.strong_count() > 0);
         let later_writes = Arc::<crate::LaterWrites>::default();
         let uniforms = Arc::new(crate::Uniforms::new(&device, later_writes.clone()));
         Ok(Arc::new(Self {
@@ -761,11 +789,13 @@ impl GpuContext {
     /// Windows' software adapter it shows, in Apple's GPUs it does not; those
     /// of others filter too, which is faster, until one is seen to need it.
     pub fn loads_edge_texels(&self) -> bool {
-        self.descriptor.load_edge_texels.unwrap_or_else(|| {
-            self.info.device_type == wgpu::DeviceType::Cpu
-                || self.info.name.contains("Microsoft Basic Render Driver")
-                || self.info.name.contains("WARP")
-        })
+        (self.descriptor.load_edge_texels).unwrap_or_else(|| self.is_software())
+    }
+
+    /// Whether the processor draws: there is no graphics card, or none that can be used. (Windows'
+    /// own does not always say so.)
+    pub fn is_software(&self) -> bool {
+        is_software(&self.info)
     }
 
     /// The descriptor the context was created with.
@@ -958,6 +988,10 @@ fn create_instance(desc: &GpuContextDescriptor) -> wgpu::Instance {
     instance_desc.backends = desc.backends;
     instance_desc.flags = flags;
     instance_desc.memory_budget_thresholds.for_resource_creation = Some(MOST_OF_THE_BUDGET);
+    #[cfg(windows)]
+    if let Some(bytes) = crate::pretended_budget() {
+        wgpu_hal::dx12::budget_at_most(bytes);
+    }
     instance_desc.backend_options = wgpu::BackendOptions::from_env_or_default();
     instance_desc.backend_options.dx12.shader_compiler =
         dx12_compiler(std::env::var(DX12_COMPILER_ENV).ok().as_deref());
@@ -1021,6 +1055,12 @@ fn no_adapter(desc: &GpuContextDescriptor, adapters: &[wgpu::AdapterInfo]) -> Gp
 }
 
 /// Orders adapters best-first for `selection`.
+fn is_software(info: &wgpu::AdapterInfo) -> bool {
+    info.device_type == wgpu::DeviceType::Cpu
+        || info.name.contains("Microsoft Basic Render Driver")
+        || info.name.contains("WARP")
+}
+
 fn sort_adapters(adapters: &mut [wgpu::Adapter], selection: &AdapterSelection) {
     adapters.sort_by_cached_key(|adapter| {
         let info = adapter.get_info();

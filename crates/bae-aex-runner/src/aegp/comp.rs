@@ -845,6 +845,7 @@ unsafe extern "C" fn selection(
             None => bad(),
         };
     };
+    super::idle_effects::answers_for_several(false);
     let body = "var s = c.selectedLayers, ids = []; \
                 for (var i = 0; i < s.length; i++) ids.push(s[i].id); return ids.join(',');";
     let text = match idle::on_comp(id, body) {

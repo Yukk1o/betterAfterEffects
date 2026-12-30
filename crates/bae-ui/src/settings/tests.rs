@@ -47,13 +47,66 @@ fn toggled(h: &Harness<'_, State>, label: &str) -> bool {
         == Toggled::True
 }
 
+/// The [`Item::Fold`]s of `items`.
+fn folds(items: &'static [Item]) -> Vec<(&'static str, &'static [Item])> {
+    let of = |item: &'static Item| match item {
+        Item::Group(_, inside) => folds(inside),
+        Item::Fold(title, inside) => vec![(*title, *inside)],
+        _ => Vec::new(),
+    };
+    items.iter().flat_map(of).collect()
+}
+
+/// A performance level fills in the details; a detail changed by hand makes it Custom, with
+/// the other details as they were; another level sets them all again.
+#[test]
+fn a_level_sets_the_details_and_a_detail_makes_it_custom() {
+    let details = |level: &str| {
+        let (frames, processes) = if level == "low" { (1, 2) } else { (3, 8) };
+        vec![
+            (keys::FRAMES_AT_ONCE, Value::from(frames)),
+            (keys::PLUG_IN_PROCESSES, Value::from(processes)),
+        ]
+    };
+    let mut dialog = SettingsDialog::default();
+    dialog.set_levels(Levels {
+        automatic: "high",
+        details,
+    });
+    dialog.open(Some("memory_cpu"), &Preferences::default());
+    let now = |dialog: &SettingsDialog| {
+        let draft = dialog.draft();
+        let number = |key| draft.int(key);
+        let level = draft.str(keys::PERFORMANCE_LEVEL).to_owned();
+        (
+            level,
+            number(keys::FRAMES_AT_ONCE),
+            number(keys::PLUG_IN_PROCESSES),
+        )
+    };
+    dialog.set(keys::PERFORMANCE_LEVEL, "low");
+    assert_eq!(now(&dialog), ("low".into(), 1, 2));
+    dialog.set(keys::FRAMES_AT_ONCE, 2);
+    assert_eq!(now(&dialog), ("custom".into(), 2, 2));
+    dialog.set(keys::PERFORMANCE_LEVEL, "auto");
+    assert_eq!(now(&dialog), ("auto".into(), 3, 8));
+}
+
 /// Every control of every page is in the dialog (by its label) and checkboxes
 /// show their AE default.
 #[test]
 fn every_page_has_its_controls_with_defaults() {
     let prefs = Preferences::default();
     for page in PAGES {
-        let h = harness(page.id, &prefs);
+        let mut h = harness(page.id, &prefs);
+        // What is shut away is not there until the user opens it.
+        for (title, inside) in folds(page.items) {
+            let mut first = "";
+            schema::visit_here(inside, &mut |p| first = p.label);
+            assert!(h.query_all_by_label(first).next().is_none(), "{first}");
+            h.get_by_label(title).click();
+            h.run();
+        }
         assert!(
             h.query_all_by_label(page.title).next().is_some(),
             "page title {}",

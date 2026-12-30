@@ -258,6 +258,30 @@ impl Output {
         }
     }
 
+    /// Of AE's: `channels` 0 RGB, 1 RGB + Alpha, 2 Alpha.
+    pub fn from_ae(
+        format: ExportFormat,
+        channels: u8,
+        bits: u8,
+        straight: bool,
+        mbps: f64,
+    ) -> Self {
+        Self {
+            format: format.name().into(),
+            alpha: channels != 0,
+            mbps,
+            pcm_audio: true,
+            alpha_only: channels == 2,
+            bits: Some(bits),
+            straight: straight && channels != 0,
+            compression: None,
+            color_space: String::new(),
+            geometry: OutputGeometry::default(),
+            audio: None,
+            constant_bit_rate: false,
+        }
+    }
+
     pub fn settings(&self) -> Option<OmSettings> {
         let format = ExportFormat::parse(&self.format)?;
         let channels = match (self.alpha && supports_alpha(format), self.alpha_only) {
@@ -547,6 +571,15 @@ const HIDDEN: [(&str, u8, bool); 4] = [
     ("_HIDDEN X-Factor 8", 8, true),
     ("_HIDDEN X-Factor 8 Premul", 8, false),
 ];
+
+/// Whether AE has a template `name` of its own, Render Settings or `output` module, as
+/// the UI's language or English has it.
+pub(super) fn is_built_in(name: &str, output: bool) -> bool {
+    match output {
+        true => OM_TEMPLATES.iter().any(|(n, _)| is(name.trim(), n)),
+        false => RS_TEMPLATES.iter().any(|(n, ..)| is(name, n)),
+    }
+}
 
 /// Whether `name` is the built-in template `built_in`, as the UI's language
 /// or English has it.

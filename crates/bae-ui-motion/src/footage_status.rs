@@ -5,6 +5,7 @@
 //! on network drives) when the project changes and every few seconds.
 
 use bae_app::Resources;
+use bae_media::UnreadSound;
 use bae_model::ColdSort as _;
 use bae_model::asset::FolderLook;
 use bae_model::{AssetFile, PrimPath, PrimType, Stage};
@@ -42,6 +43,19 @@ impl Unavailable {
     }
 }
 
+/// What is said of a movie whose sound cannot be read.
+pub(crate) fn describe_sound(sound: &UnreadSound) -> String {
+    use bae_ui::tr;
+    let why = match sound.kind {
+        "" => tr("Its sound cannot be read.").to_owned(),
+        kind => tr("Its sound cannot be read: {kind}.").replace("{kind}", tr(kind)),
+    };
+    match sound.needs_component {
+        true => format!("{why} {}", tr("The decoder component can read it.")),
+        false => why,
+    }
+}
+
 pub(crate) mod saving;
 
 pub(crate) type Items = Arc<HashMap<PrimPath, Unavailable>>;
@@ -68,6 +82,8 @@ pub(crate) struct Snapshot {
     pub stamps: HashMap<PathBuf, Stamp>,
     pub generation: u64,
     items: Items,
+    /// The movies whose sound cannot be read.
+    pub silent: Vec<(PrimPath, UnreadSound)>,
     /// The files of which only the name is here ([`bae_platform::disk::is_away`]).
     away: HashSet<PathBuf>,
 }
@@ -100,9 +116,20 @@ impl Snapshot {
         }
     }
 
-    /// The files that only the decoder component would read.
+    /// The files that only the decoder component would read, or their sound.
     pub fn needing_decoder(&self) -> Vec<PathBuf> {
-        self.files_that(|why| matches!(why, Unavailable::NeedsDecoder(_)))
+        let mut files = self.files_that(|why| matches!(why, Unavailable::NeedsDecoder(_)));
+        let silent = self.silent.iter().filter(|(_, s)| s.needs_component);
+        files.extend(silent.filter_map(|(item, _)| self.files.get(item).cloned()));
+        files.cold_sort();
+        files.dedup();
+        files
+    }
+
+    /// Of the movie `item`, if its sound cannot be read.
+    pub fn unread_sound(&self, item: &PrimPath) -> Option<&UnreadSound> {
+        let of_it = self.silent.iter().find(|(silent, _)| silent == item);
+        of_it.map(|(_, sound)| sound)
     }
 
     /// The files that could not be read and may be whole by now: to be opened anew, and when
@@ -135,16 +162,19 @@ impl Snapshot {
     /// Opens the movies that nobody `tried` as they are now, one after the other, also those of
     /// comps nobody looked at yet: the user hears that a decoder is missing before an export
     /// does. Whether one needs the decoder component. `turn` waits until the next one may be
-    /// opened, or says that nobody asks any more.
+    /// opened, or says that nobody asks any more. The sound of those that are in `sounds` is
+    /// tried, too: whether there is something new to say of one of them.
     fn try_movies(
         &self,
         library: &bae_media::MediaLibrary,
-        tried: &Tried,
+        (tried, sounds): (&Tried, &HashSet<PrimPath>),
         turn: &dyn Fn() -> bool,
     ) -> bool {
-        if bae_media::component::installed() || tried.now.swap(true, Ordering::Acquire) {
+        if tried.now.swap(true, Ordering::Acquire) {
             return false;
         }
+        let installed = bae_media::component::installed();
+        let heard: HashSet<_> = sounds.iter().filter_map(|i| self.files.get(i)).collect();
         let started = Instant::now();
         let (mut count, mut needed) = (0, false);
         for path in self.files.values() {
@@ -152,14 +182,23 @@ impl Snapshot {
             let Some(&stamp) = self.stamps.get(path).filter(|_| !self.away.contains(path)) else {
                 continue;
             };
-            if tried.files.lock().unwrap().get(path) == Some(&stamp) {
+            let sound = heard.contains(path);
+            if installed && !sound || tried.files.lock().unwrap().get(path) == Some(&stamp) {
                 continue;
             }
             if !turn() {
                 break;
             }
             tried.files.lock().unwrap().insert(path.clone(), stamp);
-            needed |= library.needs_component(path);
+            let needs = !installed && library.needs_component(path);
+            let silent = (sound && !needs).then(|| bae_media::unread_sound(path));
+            needed |= needs;
+            let mut known = tried.silent.lock().unwrap();
+            known.remove(path);
+            if let Some(silent) = silent.flatten() {
+                known.insert(path.clone(), silent);
+                needed = true;
+            }
             count += 1;
         }
         tried.now.store(false, Ordering::Release);
@@ -198,6 +237,8 @@ struct Inputs {
     sequences: HashMap<PrimPath, bool>,
     /// The layer of its Photoshop file each item is that is one alone.
     layers: HashMap<PrimPath, bae_model::psd::LayerKey>,
+    /// The movies with sound.
+    sounds: HashSet<PrimPath>,
 }
 
 /// The movies that were tried for whether they need the decoder component.
@@ -205,8 +246,26 @@ struct Inputs {
 struct Tried {
     /// As they were then.
     files: Mutex<HashMap<PathBuf, Stamp>>,
+    /// Those whose sound cannot be read.
+    silent: Mutex<HashMap<PathBuf, UnreadSound>>,
     /// Somebody is at it: the next scan has what is not among theirs.
     now: AtomicBool,
+}
+
+impl Tried {
+    /// Of the footage in `inputs`, whose `files` were found.
+    fn silent_of(
+        &self,
+        inputs: &Inputs,
+        files: &HashMap<PrimPath, PathBuf>,
+    ) -> Vec<(PrimPath, UnreadSound)> {
+        let silent = self.silent.lock().unwrap();
+        let of = |(item, _): &(PrimPath, _)| {
+            let sound = inputs.sounds.contains(item).then(|| files.get(item))??;
+            Some((item.clone(), *silent.get(sound)?))
+        };
+        inputs.files.iter().filter_map(of).collect()
+    }
 }
 
 #[derive(Default)]
@@ -251,6 +310,16 @@ impl FootageStatus {
             .map_or_else(Items::default, |s| s.items.clone())
     }
 
+    /// As if a look had found `item` at `file`, with a sound that cannot be read.
+    #[cfg(test)]
+    pub(crate) fn pretend_silent(&self, item: PrimPath, file: PathBuf, sound: UnreadSound) {
+        self.state.lock().unwrap().snapshot = Arc::new(Snapshot {
+            files: Arc::new(HashMap::from([(item.clone(), file)])),
+            silent: vec![(item, sound)],
+            ..Snapshot::default()
+        });
+    }
+
     /// The next to ask finds the files looked at too long ago.
     #[cfg(test)]
     pub fn look_again(&self) {
@@ -268,6 +337,7 @@ impl FootageStatus {
         let mut state = self.state.lock().unwrap();
         state.again = true;
         state.tried.files.lock().unwrap().clear();
+        state.tried.silent.lock().unwrap().clear();
     }
 
     /// A new set of references needs its first scan before the viewer can
@@ -353,6 +423,7 @@ impl FootageStatus {
                     if let Some(library) = &library {
                         due.iter().for_each(|path| library.invalidate(path));
                     }
+                    next.silent = tried.silent_of(&inputs, &next.files);
                     let changed = again
                         || !due.is_empty()
                         || previous.files != next.files
@@ -365,8 +436,11 @@ impl FootageStatus {
                     state.running = false;
                     state.retry = retry;
                     let stale = !Arc::ptr_eq(&inputs, &state.inputs);
-                    let redraw =
-                        stale || changed || state.checked.is_none() || previous.items != next.items;
+                    let redraw = stale
+                        || changed
+                        || state.checked.is_none()
+                        || previous.items != next.items
+                        || previous.silent != next.silent;
                     let next = Arc::new(next);
                     if !stale {
                         state.snapshot = next.clone();
@@ -390,7 +464,7 @@ impl FootageStatus {
                         }
                         Arc::ptr_eq(&inputs, &shared.lock().unwrap().inputs)
                     };
-                    if next.try_movies(&library, &tried, &turn) {
+                    if next.try_movies(&library, (&*tried, &inputs.sounds), &turn) {
                         shared.lock().unwrap().soon = true;
                         repaint.request_repaint();
                     }
@@ -445,6 +519,10 @@ impl Inputs {
             }
             if let Some(layer) = bae_model::psd::LayerImage::from_asset(&prim) {
                 inputs.layers.insert(item.clone(), layer.key);
+            }
+            let has = |attr| prim.value(attr).and_then(bae_model::Value::as_bool) == Some(true);
+            if has("has_audio") && prim.value("frame_rate").is_some() {
+                inputs.sounds.insert(item.clone());
             }
             inputs.files.push((item.clone(), file));
         }
@@ -568,6 +646,7 @@ fn check(
         stamps: all.stamps,
         away: all.away,
         generation: 0,
+        silent: Vec::new(),
     }
 }
 
@@ -988,23 +1067,23 @@ mod tests {
             let known = |path: &&PathBuf| library.open_error(path, None).is_some();
             found.stamps.keys().filter(known).count()
         };
-        let tried = Tried::default();
+        let (tried, sounds) = (Tried::default(), HashSet::new());
         // The project is closed after two.
         let left = std::cell::Cell::new(2);
         let twice = || left.replace(left.get() - 1) > 0;
-        assert!(found.try_movies(&library, &tried, &twice));
+        assert!(found.try_movies(&library, (&tried, &sounds), &twice));
         assert_eq!(opened(), 2);
         // Not two at once.
         tried.now.store(true, Ordering::Relaxed);
-        assert!(!found.try_movies(&library, &tried, &|| true));
+        assert!(!found.try_movies(&library, (&tried, &sounds), &|| true));
         tried.now.store(false, Ordering::Relaxed);
-        assert!(found.try_movies(&library, &tried, &|| true));
+        assert!(found.try_movies(&library, (&tried, &sounds), &|| true));
         assert_eq!(opened(), 3);
         assert_eq!(library.open_error(&away, None), None);
         // Once each, and the last one as soon as it is here.
-        assert!(!found.try_movies(&library, &tried, &|| panic!("all were tried")));
+        assert!(!found.try_movies(&library, (&tried, &sounds), &|| panic!("all were tried")));
         found.away.clear();
-        assert!(found.try_movies(&library, &tried, &|| true));
+        assert!(found.try_movies(&library, (&tried, &sounds), &|| true));
         assert!(library.open_error(&away, None).is_some());
     }
 

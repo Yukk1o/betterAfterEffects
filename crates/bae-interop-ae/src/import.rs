@@ -26,8 +26,7 @@ use std::path::Path;
 use bae_model::effect::{EffectDef, ParamKind, param_attr, param_id};
 use bae_model::schema;
 use bae_model::{
-    AttrSpec, FrameRate, Keyframe, Op, PrimPath, PrimSpec, PrimTree, PrimType, Specifier, Stage,
-    Time, Value,
+    AttrSpec, FrameRate, Op, PrimPath, PrimSpec, PrimTree, PrimType, Specifier, Stage, Time, Value,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -870,6 +869,14 @@ impl Importer<'_> {
             }
             let (name, a) =
                 self.map_attr(name.to_string(), a, ty, &prim_type, def.as_ref(), crumbs);
+            if name == "audio:levels" && a.expression.as_ref().is_some_and(|e| e.enabled) {
+                self.report.push(
+                    EntryKind::Property,
+                    crumbs.join(" ▸ "),
+                    "ADBE Audio Levels".to_owned(),
+                    NO_LEVEL_EXPRESSIONS.to_owned(),
+                );
+            }
             out.insert(name.into(), a);
         }
         // AE keeps a camera's or light's Point of Interest where other layers
@@ -1273,6 +1280,10 @@ fn display_location(doc: &Interchange, path: &str) -> String {
     }
 }
 
+/// (The mix has the value and its keyframes only.)
+const NO_LEVEL_EXPRESSIONS: &str =
+    "BAE does not hear this expression yet: the sound is as loud as without it";
+
 fn show(v: &Value) -> String {
     match v {
         Value::String(s) | Value::Enum(s) => s.clone(),
@@ -1456,13 +1467,8 @@ pub(crate) fn convert(a: &AttrSpec, m: &mapping::PropertyMap) -> Option<AttrSpec
     }
     if keeps_keyframes(m) {
         for (t, k) in &a.keyframes {
-            out.keyframes.insert(
-                *t,
-                Keyframe {
-                    value: conv.import(&k.value)?,
-                    ..k.clone()
-                },
-            );
+            out.keyframes
+                .insert(*t, conv.key(k, conv.import(&k.value)?));
         }
     } else if let Some((_, first)) = a.keyframes.iter().next() {
         // A discrete BAE setting: the value at the first key.

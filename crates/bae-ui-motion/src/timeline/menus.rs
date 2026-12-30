@@ -47,7 +47,9 @@ pub(crate) fn property_menu_entries(
             .is_some_and(|v| bae_model::schema::is_animatable(v.prim_type(), attr));
     let slider = crate::effects::param_of(stage, path, attr)
         .is_some_and(|(_, p)| matches!(p.kind, bae_model::effect::ParamKind::Slider { .. }));
-    let edit_value = on_layer && crate::dialogs::TransformKind::of_attr(attr).is_some() || slider;
+    let edit_value = on_layer
+        && (attr == common::LEVELS || crate::dialogs::TransformKind::of_attr(attr).is_some())
+        || slider;
     let separable = on_layer
         && matches!(
             attr,
@@ -256,6 +258,8 @@ fn run_property_entry(
                 crate::dialogs::slider_value(cx, path, &param, title, now);
             }
         }
+        // (AE 26.2.1; as a double click on one of its keyframes.)
+        "Edit Value..." if attr == common::LEVELS => cx.open_panel("audio"),
         "Edit Value..." => {
             if let (Some(kind), Some(info)) = (
                 crate::dialogs::TransformKind::of_attr(attr),

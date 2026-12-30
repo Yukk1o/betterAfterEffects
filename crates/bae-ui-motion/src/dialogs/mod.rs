@@ -840,6 +840,7 @@ impl bae_ui::DialogHost for MotionDialogs {
             }
             cx.open_panel("render_queue");
         }
+        dialogs.lock().decoder.tell(ctx, cx);
         // Draw without holding the lock (a dialog may read the memory).
         let open = {
             let mut d = dialogs.lock();

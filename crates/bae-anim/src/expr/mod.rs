@@ -1089,7 +1089,9 @@ impl fast::Env for FastEnv<'_, '_, '_> {
             .effects
             .iter()
             .find(|e| e.path == *effect)?;
-        e.names.attr(which, || param_attr(e, which))
+        let attr = e.names.attr(which, || param_attr(e, which))?;
+        // (One that is a layer is no property: the engine makes the layer of it.)
+        layer_param(e, attr.as_str()).is_none().then_some(attr)
     }
 
     fn seed_of(&self, p: &fast::PropRef) -> u32 {
@@ -3008,13 +3010,20 @@ fn param_attr(e: &crate::eval::CompiledEffect, which: fast::Which<'_>) -> Option
             }
         }
     };
-    if e.match_name == "ADBE Layer Control" && id == "0001" {
-        return Some(("param:0001".to_owned(), sure));
+    if e.layers.iter().any(|(i, _)| *i == id) {
+        return Some((format!("param:{id}"), sure));
     }
     e.params
         .iter()
         .find(|(i, _)| *i == id)
         .map(|(i, _)| (format!("param:{i}"), sure))
+}
+
+/// Whether the parameter `attr` of `e` is a layer, and then whether it is the effect's own one
+/// while the effect stores none.
+fn layer_param(e: &crate::eval::CompiledEffect, attr: &str) -> Option<bool> {
+    let id = attr.strip_prefix(crate::schema::effect::PARAM_PREFIX)?;
+    Some(e.layers.iter().find(|(i, _)| *i == id)?.1)
 }
 
 /// An item of the layer's Contents (`parent` empty) or of a group's
@@ -3837,7 +3846,10 @@ fn install_host<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
                 )?;
                 info.set("name", e.name.as_str())?;
                 info.set("active", e.enabled)?;
-                info.set("layerControl", e.match_name == "ADBE Layer Control")?;
+                if !e.layers.is_empty() {
+                    let attr = |(id, _): &(String, bool)| format!("param:{id}");
+                    info.set("layers", e.layers.iter().map(attr).collect::<Vec<_>>())?;
+                }
                 info.set("puppet", e.match_name == PUPPET)?;
                 // Its parameters plus Compositing Options and Masks (AE).
                 let params = if let Some(layout) = &e.graph {
@@ -3938,7 +3950,9 @@ fn install_host<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
                 let layer = &comp.layers[li];
                 note_dependency(c as usize, li);
                 let Some(prop) = layer.find_prop(&prim, &attr) else {
-                    return Ok::<_, rquickjs::Error>(li as i32);
+                    let e = layer.effects.iter().find(|e| e.path.as_str() == prim);
+                    let own = e.and_then(|e| layer_param(e, &attr)).unwrap_or(true);
+                    return Ok::<_, rquickjs::Error>(if own { li as i32 } else { -1 });
                 };
                 let ct = Time::from_seconds(t);
                 note_read(|| ExprRead::attr(prim_path(&prim, layer), &attr, Some(ct)));

@@ -81,6 +81,15 @@ pub struct PluginManifest {
     /// `[[expression_library]]`.
     #[serde(default, rename = "expression_library")]
     pub expression_libraries: Vec<OtherDecl>,
+    /// `[[preset]]`: animation presets, listed with the user's own.
+    #[serde(default, rename = "preset")]
+    pub presets: Vec<FileDecl>,
+    /// `[[template]]`: projects to begin a new one from.
+    #[serde(default, rename = "template")]
+    pub templates: Vec<FileDecl>,
+    /// `[market]`: what the plug-in market shows beside `[plugin]`.
+    #[serde(default)]
+    pub market: Option<MarketInfo>,
     /// `[x]`: vendor extensions, ignored by the host.
     #[serde(default)]
     pub x: Option<toml::Table>,
@@ -124,6 +133,47 @@ pub struct PluginInfo {
     /// Icon (SVG, package-relative).
     #[serde(default)]
     pub icon: Option<String>,
+}
+
+/// The categories of the plug-in market.
+pub const MARKET_CATEGORIES: &[&str] = &[
+    "stylize",
+    "blur-sharpen",
+    "color",
+    "distort",
+    "generate",
+    "transition",
+    "text",
+    "motion",
+    "template",
+    "workflow",
+    "other",
+];
+
+/// `[market]` (docs/spec/plugin-market.md). English; the other languages are in the locales.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarketInfo {
+    /// One of [`MARKET_CATEGORIES`].
+    pub category: String,
+    /// More words it is found by.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The picture in the list (package-relative PNG, JPEG or WebP).
+    #[serde(default)]
+    pub cover: Option<String>,
+    /// More pictures.
+    #[serde(default)]
+    pub screenshots: Vec<String>,
+    /// What it does, in some sentences.
+    #[serde(default)]
+    pub about: String,
+    /// What is new in this version.
+    #[serde(default)]
+    pub changes: String,
+    /// Where its source is.
+    #[serde(default)]
+    pub repository: Option<String>,
 }
 
 /// `[native]`.
@@ -921,6 +971,28 @@ pub struct AutomationDecl {
     pub description: String,
 }
 
+/// `[[preset]]` and `[[template]]`: a file that is there to be used as it is.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileDecl {
+    /// Contribution id.
+    pub id: String,
+    /// Default display name.
+    pub name: String,
+    /// The file (package-relative).
+    pub file: String,
+    /// Description.
+    #[serde(default)]
+    pub description: String,
+}
+
+/// What a `[[preset]]` can be: BAE's own and After Effects'.
+pub const PRESET_EXTENSIONS: &[&str] = &["baepreset", "ffx"];
+/// What a `[[template]]` can be.
+pub const TEMPLATE_EXTENSIONS: &[&str] = &["bae", "baez"];
+/// What the pictures of `[market]` can be.
+pub const PICTURE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp"];
+
 /// A contribution of a kind this host version parses but does not load yet.
 #[derive(Clone, Debug, Deserialize)]
 pub struct OtherDecl {
@@ -1045,8 +1117,39 @@ impl PluginManifest {
             );
         }
         files.extend(self.commands.iter().map(|c| c.schema.as_str()));
+        let own = self.presets.iter().chain(&self.templates);
+        files.extend(own.map(|f| f.file.as_str()));
+        if let Some(market) = &self.market {
+            files.extend(market.cover.as_deref());
+            files.extend(market.screenshots.iter().map(String::as_str));
+        }
         files
     }
+
+    /// Whether a BAE of `version` on `platform` can run it, and if not, why.
+    pub fn fits(&self, version: &semver::Version, platform: Option<&str>) -> Result<(), Misfit> {
+        if let Some(needs) = &self.plugin.host
+            && !needs.matches(version)
+        {
+            return Err(Misfit::Version(needs.to_string()));
+        }
+        let platforms = &self.plugin.platforms;
+        if !platforms.is_empty() && !platform.is_some_and(|p| platforms.iter().any(|q| p == q)) {
+            return Err(Misfit::Platform(platforms.join(", ")));
+        }
+        Ok(())
+    }
+}
+
+/// Why a plug-in is not for this BAE ([`PluginManifest::fits`]).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Misfit {
+    /// It needs another version (the requirement).
+    #[error("it needs BAE {0}")]
+    Version(String),
+    /// It is for other systems.
+    #[error("it is only for {0}")]
+    Platform(String),
 }
 
 /// 1-based line and column of byte `offset` in `text`.
@@ -1140,13 +1243,61 @@ impl Validator {
                 ));
             }
         }
+        let files = [
+            ("preset", &m.presets, PRESET_EXTENSIONS),
+            ("template", &m.templates, TEMPLATE_EXTENSIONS),
+        ];
+        for (table, list, extensions) in files {
+            for f in list {
+                unique(self, table, &f.id);
+                if f.name.trim().is_empty() {
+                    self.err("name must not be empty");
+                }
+                self.path(&f.file);
+                self.extension(&f.file, extensions);
+            }
+        }
+        if let Some(market) = &m.market {
+            self.market(market);
+        }
         self.context.clear();
         let any = m.effects.len()
             + m.commands.len()
             + m.automations.len()
+            + m.presets.len()
+            + m.templates.len()
             + others.iter().map(|(_, l)| l.len()).sum::<usize>();
         if any == 0 {
             self.warn("the plugin declares no contributions");
+        }
+    }
+
+    fn extension(&mut self, path: &str, one_of: &[&str]) {
+        let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+        if !one_of.contains(&ext) {
+            self.err(format!("`{path}` must be a .{} file", one_of.join(", .")));
+        }
+    }
+
+    fn market(&mut self, m: &MarketInfo) {
+        self.context = "[market]".into();
+        if !MARKET_CATEGORIES.contains(&m.category.as_str()) {
+            self.err(format!(
+                "unknown category `{}`, expected one of {}",
+                m.category,
+                MARKET_CATEGORIES.join(", ")
+            ));
+        }
+        for picture in m.cover.iter().chain(&m.screenshots) {
+            self.path(picture);
+            self.extension(picture, PICTURE_EXTENSIONS);
+        }
+        if let Some(repository) = &m.repository
+            && !repository.starts_with("https://")
+        {
+            self.err(format!(
+                "repository `{repository}` must begin with https://"
+            ));
         }
     }
 

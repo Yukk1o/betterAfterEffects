@@ -82,6 +82,14 @@ pub(crate) fn session(resources: &Resources) -> SharedSession {
         })
 }
 
+/// [`crate::session::Session::sync`] with what the preferences say of the comps' times.
+pub(crate) fn sync_session(cx: &PanelContext<'_>, session: &SharedSession) {
+    let prefs = crate::prefs::current(cx.resources);
+    let mut s = session.lock();
+    s.go_together(prefs.bool("composition.synchronize_time_all_related_items"));
+    s.sync(cx.stage);
+}
+
 /// A panel evaluator that invalidates only the compositions touched by an edit.
 #[derive(Default)]
 pub(crate) struct EvalCache {
@@ -394,6 +402,34 @@ pub(crate) fn attr_label(prim_type: Option<&PrimType>, attr: &str, three_d: bool
         "temporal_phase" => "Temporal Phase",
         "spatial_phase" => "Spatial Phase",
         "lock_dimensions" => "Lock Dimensions",
+        // Trim Paths, Repeater, Offset Paths, Round Corners, Twist, Pucker & Bloat, Zig Zag.
+        "trim:start" => "Start",
+        "trim:end" => "End",
+        "trim:offset" | "repeater:offset" => "Offset",
+        "trim:mode" => "Trim Multiple Shapes",
+        "repeater:copies" | "offset:copies" => "Copies",
+        "repeater:composite" => "Composite",
+        "repeater:anchor_point" => "Anchor Point",
+        "repeater:position" => "Position",
+        "repeater:rotation" => "Rotation",
+        "repeater:start_opacity" => "Start Opacity",
+        "repeater:end_opacity" => "End Opacity",
+        "offset:amount" | "pucker_bloat:amount" => "Amount",
+        "offset:line_join" => "Line Join",
+        "offset:miter_limit" => "Miter Limit",
+        "offset:copy_offset" => "Copy Offset",
+        "round_corners:radius" => "Radius",
+        "twist:angle" => "Angle",
+        // (“Center” is 居中 elsewhere.)
+        "twist:center" => {
+            return match bae_ui::i18n::lang() {
+                bae_ui::i18n::Lang::Zh => "中心".into(),
+                _ => "Center".into(),
+            };
+        }
+        "zig_zag:size" => "Size",
+        "zig_zag:detail" => "Ridges per segment",
+        "zig_zag:points" => "Points",
         // Wiggle Paths and Wiggle Transform.
         "wiggle_paths:size" => "Size",
         "wiggle_paths:detail" => "Detail",
@@ -407,7 +443,7 @@ pub(crate) fn attr_label(prim_type: Option<&PrimType>, attr: &str, three_d: bool
         "wiggle_transform:position" => "Position",
         "wiggle_transform:rotation" => "Rotation",
         // AE's Chinese UI says 比例 here, not 缩放.
-        "wiggle_transform:scale" => {
+        "wiggle_transform:scale" | "repeater:scale" => {
             return match bae_ui::i18n::lang() {
                 bae_ui::i18n::Lang::Zh => "比例".into(),
                 _ => "Scale".into(),
@@ -577,6 +613,12 @@ pub(crate) fn attr_label(prim_type: Option<&PrimType>, attr: &str, three_d: bool
     tr(fixed).to_owned()
 }
 
+/// A layer's Audio Levels: decibels, the left side first.
+pub(crate) const LEVELS: &str = "audio:levels";
+
+/// The loudest a level is dragged to; typed ones go up to 24 (AE 26.2.1).
+pub(crate) const LEVEL_DRAGGED: f64 = 12.0;
+
 /// Unit drawn after a value.
 fn suffix(attr: &str) -> &'static str {
     match attr {
@@ -589,6 +631,11 @@ fn suffix(attr: &str) -> &'static str {
         | "text:grouping_alignment"
         | "gradient_scale"
         | "wiggle_transform:scale"
+        | "trim:start"
+        | "trim:end"
+        | "repeater:scale"
+        | "repeater:start_opacity"
+        | "repeater:end_opacity"
         | "taper:start_length"
         | "taper:end_length"
         | "taper:start_width"
@@ -605,7 +652,13 @@ fn suffix(attr: &str) -> &'static str {
         | "transform:skew_axis"
         | "gradient_rotation"
         | "wiggle_transform:rotation"
+        | "trim:offset"
+        | "repeater:rotation"
+        | "twist:angle"
         | "wave:phase" => "°",
+        LEVELS => "dB",
+        // (Of a mask.)
+        "feather" | "expansion" => tr(" pixels"),
         _ => "",
     }
 }
@@ -613,6 +666,7 @@ fn suffix(attr: &str) -> &'static str {
 fn decimals(attr: &str) -> usize {
     match attr {
         "transform:opacity" | "opacity" | "points" => 0,
+        LEVELS => 2,
         _ => 1,
     }
 }
@@ -635,7 +689,7 @@ pub(crate) enum Edit {
 /// The color swatch of a property in the Timeline and in Effect Controls.
 const SWATCH: egui::Vec2 = egui::Vec2::new(32.0, 14.0);
 
-enum Num {
+pub(crate) enum Num {
     None,
     Typing,
     Live(f64),
@@ -674,10 +728,16 @@ pub(crate) struct NumStyle {
     /// The least and greatest number that can be entered
     /// ([`bae_anim::value_range`]).
     pub range: Option<(f64, f64)>,
+    /// A plus before what is not negative ("+4.40").
+    pub plus: bool,
+    /// As many decimals, not what the property has.
+    pub places: Option<usize>,
+    /// Decibels written and typed as the share of the loudness they leave, in percent.
+    pub share: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn number(
+pub(crate) fn number(
     ui: &mut Ui,
     id: Id,
     model: f64,
@@ -689,26 +749,47 @@ fn number(
 ) -> Num {
     let key = id.with("scrub");
     let mut v = ui.data(|d| d.get_temp::<f64>(key)).unwrap_or(model);
-    let places = decimals(attr);
+    let places = style.places.unwrap_or_else(|| decimals(attr));
     // AE's Properties panel drops a whole value's decimals ("960", "100%").
     let mixed = style.mixed & 1 != 0;
     let display = |x: f64| {
         if mixed {
             "–".to_owned()
         } else {
-            crate::ae_panels::character::trimmed(x, places)
+            let x = if style.share {
+                100.0 * 10.0_f64.powf(x / 20.0)
+            } else {
+                x
+            };
+            let text = if style.trim {
+                crate::ae_panels::character::trimmed(x, places)
+            } else {
+                format!("{x:.places$}")
+            };
+            if style.plus && !text.starts_with('-') {
+                format!("+{text}")
+            } else {
+                text
+            }
         }
     };
-    let parse = |t: &str| widgets::eval(t);
+    let levels = attr == LEVELS;
+    let parse = |t: &str| {
+        let t = t.trim_end().trim_end_matches(suffix);
+        if style.share {
+            let share = widgets::eval(t.trim_end_matches('%'))?;
+            return (share >= 0.0).then(|| 20.0 * (share / 100.0).log10());
+        }
+        widgets::eval(t)
+    };
     let resp = ui
         .push_id(id, |ui| {
             let mut hot = HotNumber::new(&mut v)
                 .tint(tint)
                 .decimals(places)
-                .speed(if attr.ends_with("opacity") { 1.0 } else { 0.5 })
                 .suffix(suffix)
                 .label(name);
-            if style.trim || mixed {
+            if style.trim || style.plus || mixed || levels {
                 hot = hot.text(&display, &parse);
             }
             if let Some((min, max)) = style.range {
@@ -720,6 +801,12 @@ fn number(
             ui.add(hot)
         })
         .inner;
+    if levels
+        && (resp.dragged_by(egui::PointerButton::Primary)
+            || resp.drag_stopped_by(egui::PointerButton::Primary))
+    {
+        v = v.min(LEVEL_DRAGGED);
+    }
     if resp.drag_stopped_by(egui::PointerButton::Primary) {
         ui.data_mut(|d| d.remove::<f64>(key));
         return Num::Commit(v);
@@ -735,6 +822,15 @@ fn number(
         return Num::Typing;
     }
     Num::None
+}
+
+/// Between two numbers of one value: AE leaves no space there.
+fn comma(ui: &mut Ui) {
+    let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 0.0);
+    ui.add_space(-gap - 1.0);
+    ui.label(",");
+    ui.add_space(-1.0);
+    ui.spacing_mut().item_spacing.x = gap;
 }
 
 /// `style` for component `i` of a vector: its own mixed bit.
@@ -827,9 +923,10 @@ pub(crate) fn value_editor_styled(
                 || attr.ends_with("rotation_y")
                 || attr.ends_with("skew_axis") =>
         {
-            // AE shows rotation as revolutions + degrees: 1x+30.0°.
-            let revs = (v / 360.0).trunc();
-            let deg = v - revs * 360.0;
+            // AE shows rotation as revolutions and degrees: 1x+30.0°, 0x-30.0°. (Without the
+            // minus of a zero: −30° is not −0 revolutions.)
+            let revs = (v / 360.0).trunc() + 0.0;
+            let deg = v - revs * 360.0 + 0.0;
             // In fields: "0x+0°" over one underline (AE's Properties panel).
             let plain = NumStyle {
                 field: None,
@@ -837,24 +934,20 @@ pub(crate) fn value_editor_styled(
                 ..style
             };
             let x0 = ui.cursor().left();
-            if fields {
-                ui.spacing_mut().item_spacing.x = 0.0;
-            }
+            ui.spacing_mut().item_spacing.x = 0.0;
             let n = number(
                 ui,
                 id.with(0),
                 revs,
                 "points",
-                "x+",
+                "x",
                 &bae_ui::a11y::context(&[name, tr("Revolutions")]),
                 tint,
                 plain,
             );
             apply(n, &|r| Value::Float(r.trunc() * 360.0 + deg));
-            if fields {
-                // The numbers' insets would read as a space: "0x+0°" (AE).
-                ui.add_space(-3.0);
-            }
+            // The numbers' insets would read as a space: "0x+0°" (AE).
+            ui.add_space(-3.0);
             let n = number(
                 ui,
                 id.with(1),
@@ -863,7 +956,10 @@ pub(crate) fn value_editor_styled(
                 "°",
                 &bae_ui::a11y::context(&[name, tr("Degrees")]),
                 tint,
-                plain,
+                NumStyle {
+                    plus: true,
+                    ..plain
+                },
             );
             apply(n, &|d| Value::Float(revs * 360.0 + d));
             if let Some((width, _)) = style.field {
@@ -884,6 +980,50 @@ pub(crate) fn value_editor_styled(
         Value::Int(v) => {
             let n = number(ui, id, *v as f64, "points", "", name, tint, style);
             apply(n, &|x| Value::Int(x.round() as i64));
+        }
+        Value::Vec2(v) if attr == LEVELS => {
+            // AE 26.2.1: one number where both sides are as loud, "+0.00dB", and it sets
+            // both; else the left, then the right, "+4.40,6.80dB". What is being dragged or
+            // typed stays what it is until it is let go.
+            let kept = id.with("sides");
+            let was = ui.data(|d| d.get_temp::<bool>(kept));
+            let shown = v.map(|x| (x * 100.0).round());
+            let apart = was.unwrap_or(shown[0] != shown[1]);
+            for i in 0..=usize::from(apart) {
+                column(ui, i);
+                let side = [name, tr(["Left", "Right"][i])];
+                let n = number(
+                    ui,
+                    id.with(i),
+                    v[i],
+                    attr,
+                    if i == 1 || fields || !apart {
+                        suffix(attr)
+                    } else {
+                        ""
+                    },
+                    &bae_ui::a11y::context(if apart { &side } else { &side[..1] }),
+                    tint,
+                    NumStyle {
+                        plus: i == 0,
+                        ..component(style, i)
+                    },
+                );
+                apply(n, &|x| {
+                    let mut w = if apart { *v } else { [x; 2] };
+                    w[i] = x;
+                    Value::Vec2(w)
+                });
+                if i == 0 && apart && !fields {
+                    comma(ui);
+                }
+            }
+            if out != Edit::None {
+                ui.data_mut(|d| d.insert_temp(kept, apart));
+            } else if was.is_some() {
+                ui.data_mut(|d| d.remove::<bool>(kept));
+                ui.ctx().request_repaint();
+            }
         }
         Value::Vec2(v) | Value::Vec3([v @ .., _])
             if matches!(value, Value::Vec2(_)) || dims == 2 =>
@@ -927,7 +1067,7 @@ pub(crate) fn value_editor_styled(
                     }
                 });
                 if i == 0 && !fields {
-                    ui.label(",");
+                    comma(ui);
                 }
             }
         }
@@ -962,7 +1102,7 @@ pub(crate) fn value_editor_styled(
                     Value::Vec3(w)
                 });
                 if i < 2 && !fields {
-                    ui.label(",");
+                    comma(ui);
                 }
             }
         }

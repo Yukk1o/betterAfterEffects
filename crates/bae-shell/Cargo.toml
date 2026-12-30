@@ -25,6 +25,7 @@ bae-app.workspace = true
 bae-effects.workspace = true
 bae-gpu.workspace = true
 bae-host.workspace = true
+bae-market.workspace = true
 bae-media.workspace = true
 bae-model.workspace = true
 bae-motion.workspace = true
@@ -39,6 +40,7 @@ bae-cep.workspace = true
 bae-ui.workspace = true
 bae-render = { workspace = true, features = ["media"] }
 bae-vector = { workspace = true, features = ["render"] }
+bae-ui-market.workspace = true
 bae-ui-motion.workspace = true
 bae-update.workspace = true
 # Sharing a project through a folder (File > Collaborate).
@@ -59,6 +61,8 @@ png.workspace = true
 # accesskit: VoiceOver / Narrator / UI Automation see the labelled widgets (issue #116).
 egui-winit = { workspace = true, features = ["accesskit"] }
 muda.workspace = true
+# After Effects' workspace files (already in the tree via bae-cep).
+roxmltree = "0.21.2"
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -79,6 +83,7 @@ wry.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Com", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 windows-core = { workspace = true, features = ["std"] }
+webview2-com.workspace = true
 
 # Projects opened from Finder (double-click, Dock drop) arrive as an Apple event:
 # `shell::open_documents` adds `application:openURLs:` to winit's app delegate. Both

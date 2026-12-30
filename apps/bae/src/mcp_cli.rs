@@ -14,6 +14,7 @@ use bae_app::{AppBuilder, AppModule};
 use bae_model::DynCommand;
 use bae_platform::AppDirs;
 use bae_platform::cli::{self, CliSubcommand};
+use clap::parser::ValueSource;
 use clap::{Arg, ArgAction};
 
 use crate::i18n::tr;
@@ -21,6 +22,9 @@ use crate::windowless::{self, Opened};
 
 /// Said when `bae mcp` ends with edits that are in no file.
 pub const LOST: &str = "The project had changes that were not saved: they are gone. A script saves it: app.project.save(new File(path)).";
+
+/// Said to `--attach` with a `--permission` that is less than what the window gives.
+pub const NOT_LESS: &str = "An agent that connects to the open window edits the project as you do: it cannot be limited to proposals or to reading. For that, run bae mcp PROJECT without --attach. To connect to the window, leave out --permission.";
 
 pub struct McpCliModule;
 
@@ -160,6 +164,10 @@ impl AppModule for McpCliModule {
         .with_run(|ctx| {
             let m = ctx.matches;
             if m.get_flag("attach") {
+                let given = m.value_source("permission") == Some(ValueSource::CommandLine);
+                let level = m.get_one::<String>("permission");
+                let all = level.is_some_and(|l| l == Permission::AnyLayer.as_str());
+                anyhow::ensure!(!given || all, "{}", tr(NOT_LESS));
                 let dirs = ctx
                     .app
                     .resource::<AppDirs>()

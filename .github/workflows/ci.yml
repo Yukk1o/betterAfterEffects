@@ -254,7 +254,7 @@ jobs:
         # frames, backtrace) and a recovery copy of the project before the process
         # aborts, the copy must open again and the frames must name the panic site
         # with the collected symbols: first a UI-thread panic on a new project, then
-        # a worker-thread panic with that copy open.
+        # worker-thread panics with that copy open and with a saved project.
         timeout-minutes: 5
         env:
           # Windows runners print Python output as cp1252.
@@ -289,9 +289,17 @@ jobs:
             --symbols target/symbols > "$tmp/symbolized.txt"
           cat "$tmp/symbolized.txt"
           grep -qE 'emergency\.rs|debug_panic' "$tmp/symbolized.txt"
+          # A copy that was opened is a project without a file of its own: so is its next copy.
           again="$(crash thread "$copy")"
-          case "$again" in *"BAE Auto-Save"*"crash recovery.bae") ;; *) echo "copy at $again" >&2; exit 1 ;; esac
+          case "$again" in *"Crash Recovery"*"crash recovery"*".bae") ;; *) echo "copy at $again" >&2; exit 1 ;; esac
+          [ "$again" != "$copy" ]
           opens "$again"
+          # That of a saved project is beside it.
+          mkdir -p "$tmp/bae-crash-film"
+          cp "$copy" "$tmp/bae-crash-film/Film.bae"
+          beside="$(crash thread "$tmp/bae-crash-film/Film.bae")"
+          case "$beside" in *"bae-crash-film"*"BAE Auto-Save"*"Film crash recovery.bae") ;; *) echo "copy at $beside" >&2; exit 1 ;; esac
+          opens "$beside"
 
       - name: Package
         id: package
@@ -337,6 +345,8 @@ jobs:
             hdiutil attach -readonly -nobrowse -mountpoint "$to" "$ARCHIVE"
             trap 'hdiutil detach "$to"' EXIT
             "$py" tools/ci/system_libraries.py "$to"/BAE.app/Contents/MacOS/*
+            # (And nothing that the oldest macOS it is for does not have, #2849.)
+            "$py" tools/ci/oldest_macos.py "$to"/BAE.app
           else
             "$py" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$ARCHIVE" "$to"
             "$py" tools/ci/system_libraries.py "$to"/*.exe
@@ -421,7 +431,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [paste_keys, press_keys, use_mouse, presets, quiet_scripts, change_scale, own_folders, auto_save, panel_checks, covered_panel, reveal_keys, fill_expressions, found_not_used, solid_color, behind_others, h265]
+        test: [paste_keys, press_keys, use_mouse, presets, quiet_scripts, change_scale, own_folders, import_from_ae, auto_save, panel_checks, covered_panel, docked_panel, reveal_keys, fill_expressions, found_not_used, solid_color, behind_others, h265, plugin_market]
     steps:
       - uses: actions/checkout@v4
 

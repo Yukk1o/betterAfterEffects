@@ -96,6 +96,31 @@ fn fragment_trim(moov: &[u8], sound: &[u8]) -> Option<AudioTrim> {
     })
 }
 
+/// Whether the samples of the sound have their high byte first: those of QuickTime's `in24`,
+/// `in32`, `fl32` and `fl64` do, unless an `enda` says otherwise.
+pub(crate) fn high_byte_first(path: &Path) -> bool {
+    read_moov(path).is_some_and(|moov| is_high_byte_first(&moov).unwrap_or(false))
+}
+
+fn is_high_byte_first(moov: &[u8]) -> Option<bool> {
+    let mut tracks = children(moov).filter(|(kind, _)| kind == b"trak");
+    let (_, sound) = tracks.find(|(_, trak)| is_sound(trak))?;
+    let described = find_path(sound, &[b"mdia", b"minf", b"stbl", b"stsd"])?;
+    let (kind, entry) = children(described.get(8..)?).next()?;
+    if ![b"in24", b"in32", b"fl32", b"fl64"].contains(&&kind) {
+        return Some(false);
+    }
+    // The boxes are behind the numbers, of which each version has more.
+    let numbers = match entry.get(8..10)? {
+        [0, 0] => 28,
+        [0, 1] => 44,
+        _ => 64,
+    };
+    let boxes = entry.get(numbers..).unwrap_or_default();
+    let low_first = find_path(boxes, &[b"wave", b"enda"]).or_else(|| find(boxes, b"enda"));
+    Some(low_first.is_none_or(|enda| enda.get(..2) == Some(&[0, 0])))
+}
+
 pub(crate) fn read_moov(path: &Path) -> Option<Vec<u8>> {
     let mut file = std::fs::File::open(path).ok()?;
     locate_moov(&mut file).map(|(_, _, body)| body)
